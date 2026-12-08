@@ -1,260 +1,521 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:shadcn_ui/shadcn_ui.dart' show LucideIcons;
 
-class BudgetView extends StatefulWidget {
-  const BudgetView({super.key});
+import '../models/expense_category.dart';
+import '../models/spending_summary.dart';
+import '../services/budget_store.dart';
+import '../services/money_store.dart';
+import '../theme/app_theme.dart';
+import '../utils/format.dart';
+import '../widgets/ledger.dart';
 
-  @override
-  State<BudgetView> createState() => _BudgetViewState();
-}
+/// Above this share of the limit a bar turns amber, at 1 it turns red.
+const _warnShare = 0.75;
 
-class _BudgetViewState extends State<BudgetView> {
+/// This month's limit, what is left of it, and optional category limits.
+class BudgetView extends StatelessWidget {
+  const BudgetView({super.key, required this.store, required this.budget});
+
+  final MoneyStore store;
+  final BudgetStore budget;
+
   @override
   Widget build(BuildContext context) {
-    return RefreshIndicator(
-      onRefresh: () async {
-        // Simulate refresh
-        await Future.delayed(const Duration(seconds: 1));
+    return ListenableBuilder(
+      listenable: Listenable.merge([store, budget]),
+      builder: (context, _) {
+        final now = DateTime.now();
+        final summary = SpendingSummary.forMonth(store.transactions, now);
+        return ListView(
+          padding: EdgeInsets.fromLTRB(
+            20,
+            MediaQuery.paddingOf(context).top + 16,
+            20,
+            120,
+          ),
+          children: [
+            ScreenTitle(title: 'Budget', subtitle: monthLabel(now)),
+            const SizedBox(height: 22),
+            if (store.snapshot == null && store.hasError) ...[
+              const NoticeCard(
+                title: 'No SMS access',
+                message: 'Spending stays at zero until Home can read your '
+                    'MoMo messages.',
+              ),
+              const SizedBox(height: 16),
+            ],
+            ..._monthly(context, summary, now),
+            const SizedBox(height: 28),
+            const SectionTitle(
+              'Category limits',
+              subtitle: 'Optional. Tap one to set it.',
+            ),
+            const SizedBox(height: 10),
+            _CategoryLimits(
+              summary: summary,
+              budget: budget,
+              onEdit: (category) => _editLimit(
+                context,
+                title: '${category.label} limit',
+                current: budget.limitFor(category),
+                onSave: (limit) => budget.setCategoryLimit(category, limit),
+              ),
+            ),
+          ],
+        );
       },
-      color: Colors.green,
-      child: SingleChildScrollView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        child: Column(
-          children: [
-            _buildHeader(),
-            _buildComingSoonContent(),
-            SizedBox(height: MediaQuery.of(context).padding.bottom + 20),
-          ],
-        ),
-      ),
     );
   }
 
-  Widget _buildHeader() {
-    final screenHeight = MediaQuery.of(context).size.height;
-    final screenWidth = MediaQuery.of(context).size.width;
-    final statusBarHeight = MediaQuery.of(context).padding.top;
-    final isSmallScreen = screenHeight < 700 || screenWidth < 400;
+  List<Widget> _monthly(
+      BuildContext context, SpendingSummary summary, DateTime now) {
+    if (!budget.isLoaded) return const [];
+    final limit = budget.monthlyLimit;
+    void edit() => _editLimit(
+          context,
+          title: 'Monthly budget',
+          current: limit,
+          onSave: budget.setMonthlyLimit,
+        );
 
-    return Container(
-      padding: EdgeInsets.fromLTRB(
-          screenWidth * 0.05,
-          statusBarHeight + (isSmallScreen ? 20 : 30),
-          screenWidth * 0.05,
-          isSmallScreen ? 20 : 30),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            Colors.orange.shade600,
-            Colors.orange.shade400,
-          ],
-        ),
-      ),
-      child: SafeArea(
-        top: false,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(
-                          'Budget',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: isSmallScreen ? 20 : 24,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(
-                          'Manage your spending & savings',
-                          style: TextStyle(
-                            color: Colors.white.withOpacity(0.8),
-                            fontSize: isSmallScreen ? 14 : 16,
-                            fontWeight: FontWeight.w400,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 16),
-                Container(
-                  padding: EdgeInsets.all(isSmallScreen ? 8 : 10),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(0.2),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Icon(
-                    Icons.account_balance_wallet,
-                    color: Colors.white,
-                    size: isSmallScreen ? 18 : 20,
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
+    if (limit == null) return [_NoBudgetCard(onSet: edit)];
+
+    final status = BudgetStatus(limit: limit, spent: summary.total, today: now);
+    return [
+      _Health(status: status, onEdit: edit),
+      const SizedBox(height: 16),
+      _Tip(text: _tip(status)),
+    ];
   }
+}
 
-  Widget _buildComingSoonContent() {
-    final screenWidth = MediaQuery.of(context).size.width;
-    final screenHeight = MediaQuery.of(context).size.height;
-    final isSmallScreen = screenWidth < 400 || screenHeight < 700;
+String _tip(BudgetStatus status) {
+  final perDay = status.perDay;
+  if (perDay == null) {
+    final over = formatAmount(-status.remaining);
+    return status.daysLeft > 1
+        ? 'Over by $over RWF. Go easy for the next ${status.daysLeft} days.'
+        : 'Over by $over RWF. A fresh month starts tomorrow.';
+  }
+  if (status.daysLeft == 1) {
+    return 'Last day! ${formatAmount(status.remaining)} RWF left for today.';
+  }
+  return 'You can spend ${formatAmount(perDay)} RWF a day for the next '
+      '${status.daysLeft} days.';
+}
 
-    return Container(
-      margin:
-          EdgeInsets.fromLTRB(screenWidth * 0.05, 40, screenWidth * 0.05, 40),
+Color _usedColor(double usedShare) {
+  if (usedShare >= 1) return AppColors.danger;
+  if (usedShare >= _warnShare) return AppColors.warning;
+  return AppColors.income;
+}
+
+Future<void> _editLimit(
+  BuildContext context, {
+  required String title,
+  required double? current,
+  required Future<void> Function(double?) onSave,
+}) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    builder: (_) =>
+        _LimitEditor(title: title, current: current, onSave: onSave),
+  );
+}
+
+class _NoBudgetCard extends StatelessWidget {
+  const _NoBudgetCard({required this.onSet});
+
+  final VoidCallback onSet;
+
+  @override
+  Widget build(BuildContext context) {
+    return LedgerCard(
+      padding: const EdgeInsets.all(20),
       child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
-            padding: EdgeInsets.all(isSmallScreen ? 40 : 60),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(20),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.grey.withOpacity(0.1),
-                  spreadRadius: 2,
-                  blurRadius: 10,
-                  offset: const Offset(0, 4),
-                ),
-              ],
+          const CircleIcon(LucideIcons.target, size: 46, filled: true),
+          const SizedBox(height: 14),
+          const Text(
+            'No budget yet',
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.w800,
+              color: AppColors.ink,
             ),
-            child: Column(
-              children: [
-                Container(
-                  padding: EdgeInsets.all(isSmallScreen ? 20 : 30),
-                  decoration: BoxDecoration(
-                    color: Colors.orange.withOpacity(0.1),
-                    borderRadius: BorderRadius.circular(50),
-                  ),
-                  child: Icon(
-                    Icons.construction,
-                    size: isSmallScreen ? 60 : 80,
-                    color: Colors.orange.shade600,
-                  ),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Set a monthly limit to see what is left and how much you can '
+            'spend each day.',
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: AppColors.inkSoft,
+              height: 1.4,
+            ),
+          ),
+          const SizedBox(height: 18),
+          PrimaryButton(label: 'Set budget', onPressed: onSet),
+        ],
+      ),
+    );
+  }
+}
+
+class _Health extends StatelessWidget {
+  const _Health({required this.status, required this.onEdit});
+
+  final BudgetStatus status;
+  final VoidCallback onEdit;
+
+  @override
+  Widget build(BuildContext context) {
+    final left = status.remainingRatio;
+    final barColor = left > 0.5
+        ? AppColors.income
+        : (left > 0.2 ? AppColors.warning : AppColors.danger);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          status.isOver ? 'Over budget by' : 'Left to spend',
+          style: const TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+            color: AppColors.inkSoft,
+          ),
+        ),
+        const SizedBox(height: 2),
+        BigAmount(
+          formatAmount(status.remaining.abs()),
+          color: status.isOver ? AppColors.danger : AppColors.ink,
+        ),
+        const SizedBox(height: 12),
+        ProgressLine(value: left, color: barColor, height: 8),
+        const SizedBox(height: 4),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Spent ${formatAmount(status.spent)} of '
+                '${formatAmount(status.limit)}',
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.inkSoft,
+                  fontFeatures: kTabularFigures,
                 ),
-                SizedBox(height: isSmallScreen ? 20 : 30),
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    'Coming Soon!',
-                    style: TextStyle(
-                      fontSize: isSmallScreen ? 24 : 28,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.black87,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                ),
-                SizedBox(height: isSmallScreen ? 12 : 16),
-                Text(
-                  'Budget management features are currently under development. Soon you\'ll be able to:',
-                  style: TextStyle(
-                    fontSize: isSmallScreen ? 14 : 16,
-                    color: Colors.grey[600],
-                    height: 1.5,
-                  ),
-                  textAlign: TextAlign.center,
-                ),
-                SizedBox(height: isSmallScreen ? 20 : 30),
-                _buildFeatureList(isSmallScreen),
-                SizedBox(height: isSmallScreen ? 20 : 30),
-                Container(
-                  padding: EdgeInsets.all(isSmallScreen ? 12 : 16),
-                  decoration: BoxDecoration(
-                    color: Colors.orange.withOpacity(0.1),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.info_outline,
-                        color: Colors.orange.shade600,
-                        size: isSmallScreen ? 18 : 20,
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Text(
-                          'Stay tuned for updates!',
-                          style: TextStyle(
-                            fontSize: isSmallScreen ? 12 : 14,
-                            color: Colors.orange.shade700,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+              ),
+            ),
+            Semantics(
+              label: 'Edit monthly budget',
+              excludeSemantics: true,
+              button: true,
+              child: TextButton(onPressed: onEdit, child: const Text('Edit')),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _Tip extends StatelessWidget {
+  const _Tip({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return LedgerCard(
+      color: AppColors.accentTint,
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Padding(
+            padding: EdgeInsets.only(top: 1),
+            child: Icon(LucideIcons.lightbulb, size: 18, color: AppColors.ink),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              text,
+              style: const TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+                color: AppColors.ink,
+                height: 1.35,
+              ),
             ),
           ),
         ],
       ),
     );
   }
+}
 
-  Widget _buildFeatureList(bool isSmallScreen) {
-    final features = [
-      'Set spending limits for categories',
-      'Track your savings goals',
-      'Get spending insights & alerts',
-      'Create custom budget plans',
-      'Monitor monthly expenses',
-    ];
+class _CategoryLimits extends StatelessWidget {
+  const _CategoryLimits({
+    required this.summary,
+    required this.budget,
+    required this.onEdit,
+  });
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: features.map((feature) {
-        return Container(
-          margin: const EdgeInsets.only(bottom: 8),
-          child: Row(
+  final SpendingSummary summary;
+  final BudgetStore budget;
+  final ValueChanged<ExpenseCategory> onEdit;
+
+  @override
+  Widget build(BuildContext context) {
+    const categories = ExpenseCategory.spending;
+    return Material(
+      color: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: AppRadius.card,
+        side: BorderSide(color: AppColors.line),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          for (var i = 0; i < categories.length; i++) ...[
+            if (i > 0) const Divider(height: 1, indent: 14, endIndent: 14),
+            _CategoryLimitRow(
+              category: categories[i],
+              spent: summary.spentOn(categories[i]),
+              limit: budget.limitFor(categories[i]),
+              onTap: () => onEdit(categories[i]),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _CategoryLimitRow extends StatelessWidget {
+  const _CategoryLimitRow({
+    required this.category,
+    required this.spent,
+    required this.limit,
+    required this.onTap,
+  });
+
+  final ExpenseCategory category;
+  final double spent;
+  final double? limit;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cap = limit;
+    final usedShare = cap == null || cap <= 0 ? 0.0 : spent / cap;
+    return Semantics(
+      button: true,
+      label: '${category.label} limit',
+      child: InkWell(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  CircleIcon(categoryIcon(category), size: 36),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          category.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w800,
+                            color: AppColors.ink,
+                          ),
+                        ),
+                        Text(
+                          cap == null
+                              ? 'No limit · ${formatAmount(spent)} spent'
+                              : '${formatAmount(spent)} of ${formatAmount(cap)}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.inkSoft,
+                            fontFeatures: kTabularFigures,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  if (cap == null)
+                    const Icon(LucideIcons.plus, size: 18, color: AppColors.ink)
+                  else
+                    Text(
+                      '${(usedShare * 100).round()}%',
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w800,
+                        color:
+                            usedShare >= 1 ? AppColors.danger : AppColors.ink,
+                        fontFeatures: kTabularFigures,
+                      ),
+                    ),
+                ],
+              ),
+              if (cap != null) ...[
+                const SizedBox(height: 10),
+                ProgressLine(value: usedShare, color: _usedColor(usedShare)),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LimitEditor extends StatefulWidget {
+  const _LimitEditor({
+    required this.title,
+    required this.current,
+    required this.onSave,
+  });
+
+  final String title;
+  final double? current;
+  final Future<void> Function(double?) onSave;
+
+  @override
+  State<_LimitEditor> createState() => _LimitEditorState();
+}
+
+class _LimitEditorState extends State<_LimitEditor> {
+  /// Nine digits is up to 999,999,999 RWF, far above any MoMo limit.
+  static const _maxDigits = 9;
+
+  static const _amountStyle = TextStyle(
+    fontSize: 30,
+    fontWeight: FontWeight.w800,
+    color: AppColors.ink,
+    letterSpacing: -0.6,
+    fontFeatures: kTabularFigures,
+  );
+
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.current == null ? '' : widget.current?.round().toString(),
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  double? get _value {
+    final value = double.tryParse(_controller.text);
+    return value != null && value > 0 ? value : null;
+  }
+
+  void _finish(double? limit) {
+    Navigator.pop(context);
+    widget.onSave(limit);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                margin: const EdgeInsets.only(top: 4),
-                padding: EdgeInsets.all(isSmallScreen ? 2 : 3),
-                decoration: BoxDecoration(
-                  color: Colors.green,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Icon(
-                  Icons.check,
-                  color: Colors.white,
-                  size: isSmallScreen ? 10 : 12,
+              Text(
+                widget.title,
+                style: const TextStyle(
+                  fontSize: 19,
+                  fontWeight: FontWeight.w800,
+                  color: AppColors.ink,
                 ),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  feature,
-                  style: TextStyle(
-                    fontSize: isSmallScreen ? 12 : 14,
-                    color: Colors.grey[700],
-                    height: 1.3,
-                  ),
+              const SizedBox(height: 14),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+                decoration: BoxDecoration(
+                  color: AppColors.surface,
+                  borderRadius: AppRadius.field,
+                  border: Border.all(color: AppColors.line),
                 ),
+                child: TextField(
+                  controller: _controller,
+                  autofocus: true,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                    LengthLimitingTextInputFormatter(_maxDigits),
+                  ],
+                  style: _amountStyle,
+                  decoration: InputDecoration(
+                    border: InputBorder.none,
+                    hintText: '0',
+                    hintStyle: _amountStyle.copyWith(color: AppColors.inkFaint),
+                    suffixText: 'RWF',
+                    suffixStyle: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.inkSoft,
+                    ),
+                  ),
+                  onSubmitted: (_) {
+                    final value = _value;
+                    if (value != null) _finish(value);
+                  },
+                ),
+              ),
+              const SizedBox(height: 18),
+              ValueListenableBuilder<TextEditingValue>(
+                valueListenable: _controller,
+                builder: (context, _, __) {
+                  final value = _value;
+                  return Row(
+                    children: [
+                      if (widget.current != null)
+                        TextButton(
+                          onPressed: () => _finish(null),
+                          style: TextButton.styleFrom(
+                            foregroundColor: AppColors.danger,
+                          ),
+                          child: const Text('Remove'),
+                        ),
+                      const Spacer(),
+                      PrimaryButton(
+                        label: 'Save',
+                        onPressed: value == null ? null : () => _finish(value),
+                      ),
+                    ],
+                  );
+                },
               ),
             ],
           ),
-        );
-      }).toList(),
+        ),
+      ),
     );
   }
 }

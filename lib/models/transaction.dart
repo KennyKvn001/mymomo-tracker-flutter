@@ -14,6 +14,10 @@ class Transaction {
   /// Combined "payment to Mokash Savings" SMS carry both balances at once.
   final double? mokashBalance;
 
+  /// Charges MTN took on top of [amount], all "Fee" lines of the SMS added
+  /// up (e.g. "Fee: 20 RWF, Additional Fee: 20 RWF for SMS and USSD").
+  final double fee;
+
   final bool isPayment;
   final bool isMokash;
 
@@ -25,6 +29,7 @@ class Transaction {
     required this.isIncoming,
     this.momoBalance,
     this.mokashBalance,
+    this.fee = 0,
     this.isPayment = false,
     this.isMokash = false,
   });
@@ -57,11 +62,16 @@ class Transaction {
   ///    *"Y'ello. You have transferred RWF 5000 from your Mokash
   ///    account … Mokash balance is RWF 55387. Ref …"*) → one
   ///    `isMokash: true` row. We don't fabricate a paired MoMo row here
-  ///    because if the corresponding MoMo deposit is announced by MTN
-  ///    it'll arrive as its own SMS.
+  ///    because MTN announces the MoMo side as its own M-Money SMS
+  ///    ("You have received …" with the same Ref).
+  ///
+  /// [sender] is the SMS address. Standalone MoKash SMS come from a
+  /// "Mokash"/"MoKash" sender and do not always start with "Y'ello"
+  /// (some say "Yello." or "Congratulations!").
   static List<Transaction> fromSms(
     String sms, {
     required DateTime messageDate,
+    String sender = '',
   }) {
     final amount = _extractAmount(sms);
     final reference = _extractReference(sms);
@@ -69,15 +79,18 @@ class Transaction {
     final hasMokash = lower.contains('mokash');
     final yelloIdx = sms.indexOf("Y'ello");
 
-    // Case 3: Standalone MoKash SMS — Y'ello is the very first token
-    // (no M-Money wrapper in front of it).
-    if (yelloIdx == 0 && hasMokash) {
+    // Case 3: Standalone MoKash SMS (no M-Money wrapper in front of it).
+    if (sender.toLowerCase().contains('mokash') ||
+        (yelloIdx == 0 && hasMokash)) {
       // Direction comes from MTN's own wording; words may sit between
       // "transferred" and "from your mokash" (e.g. "transferred RWF 5000
       // from your Mokash account"), so we only check the trailing phrase.
-      final isIncoming = lower.contains('to your mokash');
-      // Anything else with `mokash` but not `to your mokash` is treated
-      // as outgoing from MoKash (withdrawal, fee, etc.).
+      // Interest says "You have received RWF 1,195. New balance: …".
+      final isIncoming = lower.contains('to your mokash') ||
+          lower.contains('you have received');
+      final isOutgoing = lower.contains('from your mokash');
+      // Loan offers and other notices name an amount but move no money.
+      if (!isIncoming && !isOutgoing) return const [];
       return [
         Transaction(
           amount: amount,
@@ -110,6 +123,7 @@ class Transaction {
         isIncoming: mokashIsOutgoing,
         momoBalance: _findBalance(momoPart),
         mokashBalance: null,
+        fee: _sumFees(momoPart),
         isPayment: true,
         isMokash: false,
       );
@@ -131,7 +145,7 @@ class Transaction {
 
     // Case 1: Pure MoMo SMS.
     final isIncoming =
-        lower.contains('received') || lower.contains('have received');
+        lower.contains('received') || lower.contains('bank deposit of');
     final description = _generateDescription(sms);
     final lowerDesc = description.toLowerCase();
     final isPayment = lowerDesc.contains('payment of') ||
@@ -147,6 +161,7 @@ class Transaction {
         isIncoming: isIncoming,
         momoBalance: _findBalance(sms),
         mokashBalance: null,
+        fee: _sumFees(sms),
         isPayment: isPayment,
         isMokash: false,
       ),
@@ -160,8 +175,7 @@ class Transaction {
   //      "(,\d{3})" group so it cannot win on a plain number like "1300000"
   //      and capture only the first 3 digits.
   //   2. plain digits: 42859 / 1300000 / 42859.50.
-  static const _numRe =
-      r'(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)';
+  static const _numRe = r'(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)';
   static const _cur = r'(?:RWF|FRW|Rwf)';
 
   static double _extractAmount(String sms) {
@@ -180,8 +194,7 @@ class Transaction {
       }
     }
     // Fallback: amount right after an action verb, with no currency token.
-    final fallback = RegExp(
-        '(?:payment of|transferred|received)\\s*$_numRe',
+    final fallback = RegExp('(?:payment of|transferred|received)\\s*$_numRe',
         caseSensitive: false);
     final fm = fallback.firstMatch(sms);
     if (fm != null) {
@@ -217,6 +230,17 @@ class Transaction {
     return (sms, '');
   }
 
+  static final _feeRe = RegExp(
+    r'\bfee\s*(?:was)?\s*:?\s*' + _numRe + r'\s*' + _cur,
+    caseSensitive: false,
+  );
+
+  /// Matches "Fee 0 RWF", "Fee: 20RWF", "Fee : 250 RWF", "Fee was 0 RWF".
+  static double _sumFees(String sms) => _feeRe
+      .allMatches(sms)
+      .map((m) => double.tryParse(m.group(1)!.replaceAll(',', '')) ?? 0)
+      .fold(0, (sum, fee) => sum + fee);
+
   /// Generic "balance … <number> RWF" / "balance … RWF <number>" matcher.
   /// Used identically for both accounts — the *scoping* is what makes one
   /// match the MoMo balance and the other match the MoKash balance.
@@ -238,7 +262,6 @@ class Transaction {
     }
     return null;
   }
-
 
   static String _generateDescription(String sms) {
     if (sms.isEmpty) return 'Unknown Transaction';

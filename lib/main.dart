@@ -1,23 +1,21 @@
 import 'package:flutter/material.dart';
-import 'package:shadcn_ui/shadcn_ui.dart';
 import 'screens/home_screen.dart';
+import 'theme/app_theme.dart';
 
 void main() {
-  runApp(MyApp());
+  runApp(const MyApp());
 }
 
 class MyApp extends StatelessWidget {
+  const MyApp({super.key});
+
   @override
   Widget build(BuildContext context) {
-    return ShadApp.material(
-      title: 'MoMo Transaction Tracker',
+    return MaterialApp(
+      title: 'My MoMo Wallet',
       debugShowCheckedModeBanner: false,
-      materialThemeBuilder: (context, theme) {
-        return theme.copyWith(
-          colorScheme: ColorScheme.fromSeed(seedColor: Colors.purple),
-        );
-      },
-      home: HomeScreen(),
+      theme: buildAppTheme(),
+      home: const HomeScreen(),
     );
   }
 }

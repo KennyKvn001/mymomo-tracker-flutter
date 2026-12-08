@@ -1,6 +1,6 @@
 {
-    "name": "momoapp",
-    "short_name": "momoapp",
+    "name": "My MoMo Wallet",
+    "short_name": "My MoMo Wallet",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",
