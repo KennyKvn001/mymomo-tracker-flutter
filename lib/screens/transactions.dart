@@ -3,7 +3,9 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:shadcn_ui/shadcn_ui.dart' show LucideIcons;
 
+import '../models/statement.dart';
 import '../models/transaction.dart';
+import '../services/label_store.dart';
 import '../services/money_store.dart';
 import '../theme/app_theme.dart';
 import '../utils/format.dart';
@@ -12,21 +14,12 @@ import '../widgets/ledger.dart';
 
 const _accounts = ['MoMo', 'MoKash'];
 
-/// The three summary tiles, which double as list filters.
-enum _Flow {
-  income,
-  expense,
-  payment;
-
-  static _Flow of(Transaction t) =>
-      t.isIncoming ? income : (t.isPayment ? payment : expense);
-}
-
 /// Every MoMo and MoKash message, searchable and filterable by date.
 class Transactions extends StatefulWidget {
-  const Transactions({super.key, required this.store});
+  const Transactions({super.key, required this.store, required this.labels});
 
   final MoneyStore store;
+  final LabelStore labels;
 
   @override
   State<Transactions> createState() => _TransactionsState();
@@ -40,18 +33,16 @@ class _TransactionsState extends State<Transactions>
         ..addListener(_onTabChanged);
   DateTimeRange? _selectedDateRange;
 
-  /// Each account's tile filter, by tab index, so one never filters the
-  /// other.
-  final _flows = List<_Flow?>.filled(_accounts.length, null);
-
-  bool get _isMokash => _tabController.index == 1;
+  /// Each account's filter, by tab index, so one never filters the other:
+  /// true for money in, false for money out, null for all.
+  final _flows = List<bool?>.filled(_accounts.length, null);
 
   void _onTabChanged() {
     if (mounted) setState(() {});
   }
 
-  /// Tapping the selected tile again, or the All tile (null), shows all.
-  void _toggleFlow(_Flow? flow) {
+  /// Tapping the selected filter again, or All (null), shows all.
+  void _toggleFlow(bool? flow) {
     final account = _tabController.index;
     setState(() => _flows[account] = _flows[account] == flow ? null : flow);
   }
@@ -109,7 +100,7 @@ class _TransactionsState extends State<Transactions>
       body: SafeArea(
         bottom: false,
         child: ListenableBuilder(
-          listenable: widget.store,
+          listenable: Listenable.merge([widget.store, widget.labels]),
           builder: (context, _) {
             final store = widget.store;
             final all = store.transactions;
@@ -120,7 +111,7 @@ class _TransactionsState extends State<Transactions>
                 [
                   for (final t in searched)
                     if (t.isMokash == (i == 1) &&
-                        (flow == null || _Flow.of(t) == flow))
+                        (flow == null || t.isIncoming == flow))
                       t,
                 ],
             ];
@@ -184,7 +175,6 @@ class _TransactionsState extends State<Transactions>
                         if (store.snapshot != null) ...[
                           const SizedBox(height: kBrickGap),
                           _FlowFilters(
-                            isMokash: _isMokash,
                             selected: _flows[_tabController.index],
                             onSelect: _toggleFlow,
                           ),
@@ -247,6 +237,7 @@ class _TransactionsState extends State<Transactions>
               DayGroup(
                 day: group.$1,
                 transactions: group.$2,
+                labelOf: widget.labels.labelOf,
                 onTap: _openDetail,
               ),
             ],
@@ -267,7 +258,7 @@ class _TransactionsState extends State<Transactions>
       useRootNavigator: true,
       context: context,
       isScrollControlled: true,
-      builder: (_) => _DetailSheet(transaction: tx),
+      builder: (_) => _DetailSheet(transaction: tx, labels: widget.labels),
     );
   }
 }
@@ -368,43 +359,27 @@ class _SearchField extends StatelessWidget {
   }
 }
 
-/// The flow filters as one row of buttons, like the Home money moves.
+/// All, money in or money out, as one row of buttons like the Home money
+/// moves.
 class _FlowFilters extends StatelessWidget {
-  const _FlowFilters({
-    required this.isMokash,
-    required this.selected,
-    required this.onSelect,
-  });
+  const _FlowFilters({required this.selected, required this.onSelect});
 
-  final bool isMokash;
-
-  /// The active flow filter; null means All.
-  final _Flow? selected;
-  final ValueChanged<_Flow?> onSelect;
+  /// True for money in, false for money out, null for all.
+  final bool? selected;
+  final ValueChanged<bool?> onSelect;
 
   @override
   Widget build(BuildContext context) {
-    final filters = [
-      (flow: null, icon: LucideIcons.layers, label: 'All'),
-      (
-        flow: _Flow.income,
-        icon: LucideIcons.arrowDownLeft,
-        label: isMokash ? 'Deposits' : 'Income',
-      ),
-      (
-        flow: _Flow.expense,
-        icon: LucideIcons.arrowUpRight,
-        label: isMokash ? 'Withdrawals' : 'Expenses',
-      ),
-      // MoKash never makes merchant payments.
-      if (!isMokash)
-        (flow: _Flow.payment, icon: LucideIcons.shoppingBag, label: 'Payments'),
+    const filters = [
+      (incoming: null, icon: LucideIcons.layers, label: 'All'),
+      (incoming: true, icon: LucideIcons.arrowDownLeft, label: 'Money in'),
+      (incoming: false, icon: LucideIcons.arrowUpRight, label: 'Money out'),
     ];
     return ActionRow(
-      selected: filters.indexWhere((f) => f.flow == selected),
+      selected: filters.indexWhere((f) => f.incoming == selected),
       actions: [
         for (final f in filters)
-          (icon: f.icon, label: f.label, onTap: () => onSelect(f.flow)),
+          (icon: f.icon, label: f.label, onTap: () => onSelect(f.incoming)),
       ],
     );
   }
@@ -457,16 +432,15 @@ class _EmptyState extends StatelessWidget {
 }
 
 class _DetailSheet extends StatelessWidget {
-  const _DetailSheet({required this.transaction});
+  const _DetailSheet({required this.transaction, required this.labels});
 
   final Transaction transaction;
+  final LabelStore labels;
 
   @override
   Widget build(BuildContext context) {
     final tx = transaction;
     final account = tx.isMokash ? 'MoKash' : 'MoMo';
-    final kind =
-        tx.isIncoming ? 'Incoming' : (tx.isPayment ? 'Payment' : 'Outgoing');
     final balance = tx.balance;
     final reference = tx.reference;
     final hasFee = tx.fee > 0;
@@ -478,13 +452,39 @@ class _DetailSheet extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              '$account · $kind',
-              style: const TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-                color: AppColors.inkSoft,
-              ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(
+                  child: Text(
+                    '$account · ${kindOf(tx)}',
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.inkSoft,
+                    ),
+                  ),
+                ),
+                // Labels say where money went, so only money spent from MoMo.
+                if (!tx.isIncoming && !tx.isMokash)
+                  Flexible(
+                    child: ListenableBuilder(
+                      listenable: labels,
+                      builder: (context, _) {
+                        final label = labels.labelOf(tx);
+                        return ChipButton(
+                          label: label ?? 'Add label',
+                          icon: LucideIcons.tag,
+                          trailingIcon: label == null
+                              ? LucideIcons.plus
+                              : LucideIcons.pencil,
+                          active: label != null,
+                          onTap: () => _pickLabel(context, label),
+                        );
+                      },
+                    ),
+                  ),
+              ],
             ),
             const SizedBox(height: 4),
             // With a fee, the headline is what actually left the wallet.
@@ -534,6 +534,102 @@ class _DetailSheet extends StatelessWidget {
                 ],
               ),
             ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickLabel(BuildContext context, String? current) async {
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      useRootNavigator: true,
+      isScrollControlled: true,
+      builder: (_) => _LabelPicker(choices: labels.choices, current: current),
+    );
+    // Null is a dismissed sheet; an empty name takes the label off.
+    if (picked != null) await labels.setLabel(transaction, picked);
+  }
+}
+
+/// Where money out went: a preset or earlier label, or a new one typed in.
+/// Pops the name picked, or '' to take the label off.
+class _LabelPicker extends StatefulWidget {
+  const _LabelPicker({required this.choices, required this.current});
+
+  final List<String> choices;
+  final String? current;
+
+  @override
+  State<_LabelPicker> createState() => _LabelPickerState();
+}
+
+class _LabelPickerState extends State<_LabelPicker> {
+  final _newLabel = TextEditingController();
+
+  @override
+  void dispose() {
+    _newLabel.dispose();
+    super.dispose();
+  }
+
+  void _pick(String label) => Navigator.pop(context, label);
+
+  @override
+  Widget build(BuildContext context) {
+    final current = widget.current;
+    return SafeArea(
+      top: false,
+      child: Padding(
+        // Keeps the new-label field above the keyboard.
+        padding: EdgeInsets.fromLTRB(
+          24,
+          0,
+          24,
+          24 + MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'Where did this money go?',
+              style: TextStyle(
+                fontSize: 19,
+                fontWeight: FontWeight.w800,
+                color: AppColors.ink,
+              ),
+            ),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final label in widget.choices)
+                  ChipButton(
+                    label: label,
+                    active: label == current,
+                    onTap: () => _pick(label),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: _newLabel,
+              textCapitalization: TextCapitalization.sentences,
+              textInputAction: TextInputAction.done,
+              decoration: const InputDecoration(hintText: 'New label'),
+              onSubmitted: (text) {
+                if (text.trim().isNotEmpty) _pick(text.trim());
+              },
+            ),
+            if (current != null) ...[
+              const SizedBox(height: 8),
+              TextButton(
+                onPressed: () => _pick(''),
+                child: const Text('Remove label'),
+              ),
+            ],
           ],
         ),
       ),

@@ -1,6 +1,3 @@
-import 'dart:math' as math;
-
-import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -8,33 +5,37 @@ import 'package:shadcn_ui/shadcn_ui.dart' show LucideIcons;
 import 'package:share_plus/share_plus.dart';
 
 import '../models/statement.dart';
-import '../models/transaction.dart';
+import '../services/label_store.dart';
 import '../services/money_store.dart';
 import '../services/notice_store.dart';
 import '../services/report_pdf.dart';
 import '../theme/app_theme.dart';
 import '../utils/format.dart';
+import '../utils/grouping.dart';
 import '../widgets/ledger.dart';
 
 /// "Who you paid most" lists this many people or shops.
 const _topPeople = 5;
 
-enum _BarUnit { day, week, month }
-
-/// Ranges up to this many days get a bar per day, then per week.
-const _dailyUpTo = 14;
-const _weeklyUpTo = 92;
-
-/// Only the latest bars are kept so each stays wide enough to read.
-const _maxBars = 14;
+/// Day squares stay between these sizes; past the smallest the grid
+/// scrolls sideways.
+const _minDaySquare = 12.0;
+const _maxDaySquare = 30.0;
+const _daySquareGap = 3.0;
 
 /// Report tab: the weekly and monthly wraps, insights and statements, each
 /// opened as its own screen above the nav.
 class ReportView extends StatelessWidget {
-  const ReportView({super.key, required this.store, required this.notices});
+  const ReportView({
+    super.key,
+    required this.store,
+    required this.notices,
+    required this.labels,
+  });
 
   final MoneyStore store;
   final NoticeStore notices;
+  final LabelStore labels;
 
   void _open(BuildContext context, Widget page) {
     HapticFeedback.selectionClick();
@@ -81,7 +82,11 @@ class ReportView extends StatelessWidget {
           subtitle: 'In and out, where money went, who you paid',
           onTap: () => _open(
             context,
-            _RangeReport(store: store, page: _RangePage.insights),
+            _RangeReport(
+              store: store,
+              labels: labels,
+              page: _RangePage.insights,
+            ),
           ),
         ),
         const SizedBox(height: kBrickGap),
@@ -91,7 +96,11 @@ class ReportView extends StatelessWidget {
           subtitle: 'Every transaction for chosen dates, as a PDF',
           onTap: () => _open(
             context,
-            _RangeReport(store: store, page: _RangePage.statement),
+            _RangeReport(
+              store: store,
+              labels: labels,
+              page: _RangePage.statement,
+            ),
           ),
         ),
       ],
@@ -236,9 +245,14 @@ enum _RangePage { insights, statement }
 /// Insights or a statement for an account and the dates chosen; both start
 /// on this month. Every transaction is only in the shared PDF.
 class _RangeReport extends StatefulWidget {
-  const _RangeReport({required this.store, required this.page});
+  const _RangeReport({
+    required this.store,
+    required this.labels,
+    required this.page,
+  });
 
   final MoneyStore store;
+  final LabelStore labels;
   final _RangePage page;
 
   @override
@@ -302,7 +316,7 @@ class _RangeReportState extends State<_RangeReport> {
   Widget build(BuildContext context) {
     return BackdropPage(
       child: ListenableBuilder(
-        listenable: widget.store,
+        listenable: Listenable.merge([widget.store, widget.labels]),
         builder: (context, _) => _content(context),
       ),
     );
@@ -320,15 +334,39 @@ class _RangeReportState extends State<_RangeReport> {
       end: DateTime(last.year, last.month, last.day + 1),
     );
     final label = rangeLabel(statement.start, statement.lastDay);
-    final count = statement.items.length;
 
-    return ListView(
-      padding: EdgeInsets.fromLTRB(
-        12,
-        MediaQuery.paddingOf(context).top + 8,
-        12,
-        MediaQuery.paddingOf(context).bottom + 24,
-      ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: EdgeInsets.fromLTRB(
+            12,
+            MediaQuery.paddingOf(context).top + 8,
+            12,
+            kBrickGap,
+          ),
+          child: _header(label),
+        ),
+        Expanded(
+          child: ListView(
+            padding: EdgeInsets.fromLTRB(
+              12,
+              0,
+              12,
+              MediaQuery.paddingOf(context).bottom + 24,
+            ),
+            children: _body(statement, insights: insights),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Title, account and dates: they stay put while the figures scroll.
+  Widget _header(String label) {
+    final insights = widget.page == _RangePage.insights;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         ScreenTitle(
           title: insights ? 'Insights' : 'Get statement',
@@ -358,51 +396,69 @@ class _RangeReportState extends State<_RangeReport> {
             ],
           ),
         ),
+      ],
+    );
+  }
+
+  /// The figures for [statement], under the header.
+  List<Widget> _body(Statement statement, {required bool insights}) {
+    final count = statement.items.length;
+    return [
+      _Totals(statement: statement),
+      if (insights) ...[
         const SizedBox(height: kBrickGap),
-        _Totals(statement: statement),
-        if (insights) ...[
+        _DayGrid(statement: statement, account: _account),
+        if (statement.debit > 0) ...[
           const SizedBox(height: kBrickGap),
-          _InOutOverTime(statement: statement, account: _account),
-          if (statement.debit > 0) ...[
+          _Groups(
+            title: 'Where it went',
+            subtitle: 'Money out by category: bank, merchants and more',
+            groups: statement.debitsBy(kindOf),
+            total: statement.debit,
+          ),
+          // Labels go on MoMo money out only, in Activity.
+          if (!_isMokash) ...[
             const SizedBox(height: kBrickGap),
             _Groups(
-              title: 'Where it went',
-              subtitle: 'Money out by type',
-              groups: statement.debitsBy(kindOf),
-              total: statement.debit,
-            ),
-            const SizedBox(height: kBrickGap),
-            _Groups(
-              title: 'Who you paid most',
-              subtitle: 'People, shops and agents',
-              groups:
-                  statement.debitsBy(counterpartyOf).take(_topPeople).toList(),
+              title: 'Your labels',
+              subtitle: 'Money out by the labels you add in Activity',
+              groups: statement.debitsBy(
+                (t) => widget.labels.labelOf(t) ?? 'No label',
+              ),
               total: statement.debit,
             ),
           ],
-        ] else ...[
-          const SizedBox(height: 16),
-          Text(
-            count == 0
-                ? 'No $_account transactions on these dates.'
-                : '$count ${count == 1 ? 'transaction' : 'transactions'}, '
-                    'with date, details, type, debit, credit and balance.',
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              color: AppColors.inkSoft,
-              height: 1.4,
-            ),
-          ),
-          const SizedBox(height: 12),
-          PrimaryButton(
-            label: _sharing ? 'Preparing PDF' : 'Share PDF',
-            onPressed: _sharing || count == 0 ? null : () => _share(statement),
+          const SizedBox(height: kBrickGap),
+          _Groups(
+            title: 'Who you paid most',
+            subtitle: 'People, shops and agents',
+            groups:
+                statement.debitsBy(counterpartyOf).take(_topPeople).toList(),
+            total: statement.debit,
           ),
         ],
+      ] else ...[
+        const SizedBox(height: 16),
+        Text(
+          count == 0
+              ? 'No $_account transactions on these dates.'
+              : '$count ${count == 1 ? 'transaction' : 'transactions'}, '
+                  'with date, details, type, debit, credit and balance.',
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: AppColors.inkSoft,
+            height: 1.4,
+          ),
+        ),
+        const SizedBox(height: 12),
+        PrimaryButton(
+          label: _sharing ? 'Preparing PDF' : 'Share PDF',
+          onPressed: _sharing || count == 0 ? null : () => _share(statement),
+        ),
       ],
-    );
+    ];
   }
 }
 
@@ -509,7 +565,8 @@ class _Wrap extends StatelessWidget {
   }
 }
 
-/// Credit, debit, fees and net, like the top of a bank statement.
+/// Money in and money out with how many transactions each, then fees and
+/// net, like the top of a bank statement.
 class _Totals extends StatelessWidget {
   const _Totals({required this.statement});
 
@@ -518,18 +575,24 @@ class _Totals extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final net = statement.net;
+    final inCount = statement.items.where((t) => t.isIncoming).length;
+    final outCount = statement.items.length - inCount;
+    String transactions(int n) =>
+        '$n ${n == 1 ? 'transaction' : 'transactions'}';
     return LedgerCard(
       child: Column(
         children: [
           _line(
-            'Money in (credit)',
+            'Money in',
             signedAmount(statement.credit, isIncoming: true),
             AppColors.income,
+            caption: transactions(inCount),
           ),
           _line(
-            'Money out (debit)',
+            'Money out',
             signedAmount(statement.debit, isIncoming: false),
             AppColors.ink,
+            caption: transactions(outCount),
           ),
           _line(
             'Fees',
@@ -548,19 +611,40 @@ class _Totals extends StatelessWidget {
     );
   }
 
-  Widget _line(String label, String value, Color color, {bool strong = false}) {
+  Widget _line(
+    String label,
+    String value,
+    Color color, {
+    bool strong = false,
+    String? caption,
+  }) {
+    final note = caption;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
         children: [
           Expanded(
-            child: Text(
-              label,
-              style: TextStyle(
-                fontSize: strong ? 16 : 14,
-                fontWeight: strong ? FontWeight.w800 : FontWeight.w600,
-                color: strong ? AppColors.ink : AppColors.inkSoft,
-              ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: strong ? 16 : 14,
+                    fontWeight: strong ? FontWeight.w800 : FontWeight.w600,
+                    color: strong ? AppColors.ink : AppColors.inkSoft,
+                  ),
+                ),
+                if (note != null)
+                  Text(
+                    note,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.inkFaint,
+                    ),
+                  ),
+              ],
             ),
           ),
           // Shrinks a very large amount instead of overflowing.
@@ -584,234 +668,211 @@ class _Totals extends StatelessWidget {
   }
 }
 
-class _FlowBucket {
-  _FlowBucket(this.start);
-
-  final DateTime start;
-  double inflow = 0;
-  double outflow = 0;
-}
-
-/// Money in and out per day, week or month of [statement], oldest first.
-/// Days, weeks or months with no activity stay in as zero.
-({_BarUnit unit, List<_FlowBucket> buckets}) _flowBuckets(Statement statement) {
-  final first = statement.start;
-  final today = DateTime.now();
-  final last = statement.lastDay.isAfter(today) ? today : statement.lastDay;
-  final days = last.difference(first).inDays + 1;
-  final unit = days <= _dailyUpTo
-      ? _BarUnit.day
-      : (days <= _weeklyUpTo ? _BarUnit.week : _BarUnit.month);
-  DateTime keyOf(DateTime d) => switch (unit) {
-        _BarUnit.day => DateTime(d.year, d.month, d.day),
-        _BarUnit.week => weekStart(d),
-        _BarUnit.month => DateTime(d.year, d.month),
-      };
-  DateTime after(DateTime key) => switch (unit) {
-        _BarUnit.day => DateTime(key.year, key.month, key.day + 1),
-        _BarUnit.week => DateTime(key.year, key.month, key.day + 7),
-        _BarUnit.month => DateTime(key.year, key.month + 1),
-      };
-
-  final buckets = <DateTime, _FlowBucket>{};
-  for (var key = keyOf(first); !key.isAfter(last); key = after(key)) {
-    buckets[key] = _FlowBucket(key);
-  }
-  for (final Transaction t in statement.items) {
-    final bucket = buckets[keyOf(t.date)];
-    if (bucket == null) continue;
-    if (t.isIncoming) {
-      bucket.inflow += t.amount;
-    } else {
-      bucket.outflow += t.amount;
-    }
-  }
-  final list = buckets.values.toList();
-  return (
-    unit: unit,
-    buckets:
-        list.length > _maxBars ? list.sublist(list.length - _maxBars) : list,
-  );
-}
-
-class _InOutOverTime extends StatelessWidget {
-  const _InOutOverTime({required this.statement, required this.account});
+/// Money out per day as a GitHub-style grid: a column per week from Monday,
+/// a row per weekday, and darker squares for days more went out. Tapping a
+/// square shows its day and amount.
+class _DayGrid extends StatelessWidget {
+  const _DayGrid({required this.statement, required this.account});
 
   final Statement statement;
   final String account;
 
   @override
   Widget build(BuildContext context) {
-    final (:unit, :buckets) = _flowBuckets(statement);
-    final labelFormat = switch (unit) {
-      _BarUnit.day => DateFormat(buckets.length <= 8 ? 'E' : 'd'),
-      _BarUnit.week => DateFormat('MMM d'),
-      _BarUnit.month => DateFormat('MMM'),
-    };
-    final hasMoney = buckets.any((b) => b.inflow > 0 || b.outflow > 0);
+    final out = <DateTime, double>{};
+    for (final t in statement.items.where((t) => !t.isIncoming)) {
+      final day = DateTime(t.date.year, t.date.month, t.date.day);
+      out[day] = (out[day] ?? 0) + t.amount;
+    }
+    final levels = heatLevels(out);
+    final mondays = [
+      for (var monday = weekStart(statement.start);
+          monday.isBefore(statement.end);
+          monday = DateTime(monday.year, monday.month, monday.day + 7))
+        monday,
+    ];
     return LedgerCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          SectionTitle(
-            'In and out over time',
-            subtitle: switch (unit) {
-              _BarUnit.day => 'By day',
-              _BarUnit.week => 'By week, from Monday',
-              _BarUnit.month => 'By month',
-            },
-            trailing: const _BarLegend(),
+          const SectionTitle(
+            'Money out by day',
+            subtitle: 'Darker squares, more went out. Tap one.',
           ),
-          const SizedBox(height: 18),
-          if (!hasMoney)
-            EmptyNote('No $account activity on these dates.')
-          else
-            SizedBox(
-              height: 180,
-              child: _FlowBars(
-                bars: [
-                  for (final b in buckets)
-                    (
-                      label: labelFormat.format(b.start),
-                      inflow: b.inflow,
-                      outflow: b.outflow,
+          const SizedBox(height: 16),
+          if (out.isEmpty)
+            EmptyNote('No $account money out on these dates.')
+          else ...[
+            LayoutBuilder(
+              builder: (context, constraints) {
+                const labelsWidth = 30.0;
+                final size =
+                    ((constraints.maxWidth - labelsWidth) / mondays.length -
+                            _daySquareGap)
+                        .clamp(_minDaySquare, _maxDaySquare);
+                final overflows = mondays.length * (size + _daySquareGap) >
+                    constraints.maxWidth - labelsWidth;
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(
+                      width: labelsWidth,
+                      child: _weekdayLabels(size),
                     ),
-                ],
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-class _BarLegend extends StatelessWidget {
-  const _BarLegend();
-
-  @override
-  Widget build(BuildContext context) {
-    Widget key(Color color, String label) => Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 8,
-              height: 8,
-              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-            ),
-            const SizedBox(width: 5),
-            Text(
-              label,
-              style: kCapsLabel.copyWith(
-                fontSize: 10.5,
-                color: AppColors.inkSoft,
-              ),
-            ),
-          ],
-        );
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        key(AppColors.income, 'IN'),
-        const SizedBox(width: 10),
-        key(AppColors.accent, 'OUT'),
-      ],
-    );
-  }
-}
-
-/// Pill-shaped in and out bars side by side per period, on faint dashed
-/// guides; touching a bar shows its amount.
-class _FlowBars extends StatelessWidget {
-  const _FlowBars({required this.bars});
-
-  final List<({String label, double inflow, double outflow})> bars;
-
-  @override
-  Widget build(BuildContext context) {
-    final top =
-        bars.map((b) => math.max(b.inflow, b.outflow)).fold(0.0, math.max);
-    final width = bars.length <= 8 ? 10.0 : 6.0;
-    BarChartRodData rod(double value, Color color) => BarChartRodData(
-          toY: value,
-          color: color,
-          width: width,
-          borderRadius: BorderRadius.circular(width / 2),
-        );
-    const hidden = AxisTitles(sideTitles: SideTitles(showTitles: false));
-
-    return BarChart(
-      BarChartData(
-        maxY: top * 1.15,
-        alignment: BarChartAlignment.spaceAround,
-        borderData: FlBorderData(show: false),
-        gridData: FlGridData(
-          drawVerticalLine: false,
-          horizontalInterval: top / 3,
-          getDrawingHorizontalLine: (_) => const FlLine(
-            color: AppColors.line,
-            strokeWidth: 1,
-            dashArray: [3, 5],
-          ),
-        ),
-        titlesData: FlTitlesData(
-          leftTitles: hidden,
-          rightTitles: hidden,
-          topTitles: hidden,
-          bottomTitles: AxisTitles(
-            sideTitles: SideTitles(
-              showTitles: true,
-              reservedSize: 28,
-              getTitlesWidget: (value, meta) {
-                final i = value.toInt();
-                // Every other label when bars are narrow, so none overlap.
-                if (i < 0 || i >= bars.length || (bars.length > 8 && i.isOdd)) {
-                  return const SizedBox.shrink();
-                }
-                return SideTitleWidget(
-                  axisSide: meta.axisSide,
-                  space: 8,
-                  child: Text(
-                    bars[i].label,
-                    style: const TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.inkSoft,
+                    Expanded(
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        // A long range opens on its latest weeks, like GitHub.
+                        reverse: overflows,
+                        child: _weeks(mondays, out, levels, size),
+                      ),
                     ),
-                  ),
+                  ],
                 );
               },
             ),
-          ),
-        ),
-        barTouchData: BarTouchData(
-          touchTooltipData: BarTouchTooltipData(
-            tooltipBgColor: AppColors.paper,
-            tooltipRoundedRadius: 12,
-            tooltipPadding:
-                const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            getTooltipItem: (group, groupIndex, rod, rodIndex) =>
-                BarTooltipItem(
-              '${rodIndex == 0 ? 'In' : 'Out'} ${formatAmount(rod.toY)}',
-              TextStyle(
-                color: rod.color,
-                fontSize: 12,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-          ),
-        ),
-        barGroups: [
-          for (var i = 0; i < bars.length; i++)
-            BarChartGroupData(
-              x: i,
-              barsSpace: 3,
-              barRods: [
-                rod(bars[i].inflow, AppColors.income),
-                rod(bars[i].outflow, AppColors.accent),
-              ],
-            ),
+            const SizedBox(height: 12),
+            const _HeatLegend(),
+          ],
         ],
       ),
+    );
+  }
+
+  Widget _weekdayLabels(double size) {
+    const shown = {0: 'Mon', 2: 'Wed', 4: 'Fri'};
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Level with the month row over the squares.
+        const SizedBox(height: 18),
+        for (var row = 0; row < DateTime.daysPerWeek; row++)
+          SizedBox(
+            height: size + _daySquareGap,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(shown[row] ?? '', style: _gridLabel),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _weeks(
+    List<DateTime> mondays,
+    Map<DateTime, double> out,
+    Map<DateTime, int> levels,
+    double size,
+  ) {
+    final dayLabel = DateFormat('EEE d MMM');
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final (i, monday) in mondays.indexed)
+          Column(
+            children: [
+              SizedBox(
+                height: 18,
+                width: size + _daySquareGap,
+                child: Text(
+                  _monthOver(monday, first: i == 0),
+                  softWrap: false,
+                  overflow: TextOverflow.visible,
+                  style: _gridLabel,
+                ),
+              ),
+              for (var d = 0; d < DateTime.daysPerWeek; d++)
+                _square(
+                  DateTime(monday.year, monday.month, monday.day + d),
+                  out,
+                  levels,
+                  size,
+                  dayLabel,
+                ),
+            ],
+          ),
+      ],
+    );
+  }
+
+  /// The month named over the week from [monday]: the first week's, then
+  /// each month whose 1st falls in its week.
+  String _monthOver(DateTime monday, {required bool first}) {
+    final month = DateFormat('MMM');
+    if (first) {
+      return month.format(
+        monday.isBefore(statement.start) ? statement.start : monday,
+      );
+    }
+    final sunday = DateTime(monday.year, monday.month, monday.day + 6);
+    if (monday.day == 1) return month.format(monday);
+    return sunday.month == monday.month ? '' : month.format(sunday);
+  }
+
+  Widget _square(
+    DateTime day,
+    Map<DateTime, double> out,
+    Map<DateTime, int> levels,
+    double size,
+    DateFormat dayLabel,
+  ) {
+    final inRange =
+        !day.isBefore(statement.start) && day.isBefore(statement.end);
+    final amount = out[day] ?? 0;
+    final square = Container(
+      width: size,
+      height: size,
+      margin: const EdgeInsets.all(_daySquareGap / 2),
+      decoration: BoxDecoration(
+        // Days outside the dates chosen are left blank.
+        color: inRange ? _heatColor(levels[day] ?? 0) : Colors.transparent,
+        borderRadius: BorderRadius.circular(size / 4),
+      ),
+    );
+    if (!inRange) return square;
+    return Tooltip(
+      message: '${dayLabel.format(day)} · '
+          '${amount > 0 ? '${formatAmount(amount)} RWF out' : 'nothing out'}',
+      triggerMode: TooltipTriggerMode.tap,
+      child: square,
+    );
+  }
+}
+
+const _gridLabel = TextStyle(
+  fontSize: 10.5,
+  fontWeight: FontWeight.w700,
+  color: AppColors.inkSoft,
+);
+
+/// Empty days in the track colour, then four steps of lavender.
+Color _heatColor(int level) => level == 0
+    ? AppColors.line
+    : AppColors.accent.withValues(alpha: 0.25 + 0.25 * (level - 1));
+
+class _HeatLegend extends StatelessWidget {
+  const _HeatLegend();
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.end,
+      children: [
+        const Text('Less', style: _gridLabel),
+        const SizedBox(width: 6),
+        for (var level = 0; level <= kHeatLevels; level++)
+          Container(
+            width: 11,
+            height: 11,
+            margin: const EdgeInsets.symmetric(horizontal: 1.5),
+            decoration: BoxDecoration(
+              color: _heatColor(level),
+              borderRadius: BorderRadius.circular(3),
+            ),
+          ),
+        const SizedBox(width: 6),
+        const Text('More', style: _gridLabel),
+      ],
     );
   }
 }

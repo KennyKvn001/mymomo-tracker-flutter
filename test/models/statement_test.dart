@@ -104,7 +104,21 @@ void main() {
           'undefined 1 has been completed at 2026-12-08 10:01:00. Your new '
           'balance: 26,000 RWF. Fee was 100 RWF.');
       expect(counterpartyOf(undefined), 'SHOP');
-      expect(kindOf(undefined), 'Payment');
+      expect(kindOf(undefined), 'Merchant');
+    });
+
+    test('a payment that names a bank is Bank, others are Merchant', () {
+      expect(
+        kindOf(_momo('TransactionId: 111 Your payment of 1000 RWF to '
+            'SOME SHOP at IMBANK with token and ET Id:  SUCCESSFUL at '
+            '2026-12-06T18:50:44.816+02:00.Fee: 20 RWF, Balance 13080 RWF.')),
+        'Bank',
+      );
+      expect(
+        kindOf(_momo('Your payment of 2000 RWF to Corner Shop 4321 has been '
+            'completed at 2026-12-08 10:01:00.')),
+        'Merchant',
+      );
     });
 
     test('names the agent for a cash out', () {

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:shadcn_ui/shadcn_ui.dart' show LucideIcons;
 
 import '../models/expense_category.dart';
+import '../models/statement.dart';
 import '../models/transaction.dart';
 import '../theme/app_theme.dart';
 import '../utils/format.dart';
@@ -792,12 +793,6 @@ IconData categoryIcon(ExpenseCategory category) => switch (category) {
       ExpenseCategory.other => LucideIcons.ellipsis,
     };
 
-/// Short kind for a row's subtitle: "Received", "Airtime", "Deposit"...
-String kindLabel(Transaction t) {
-  if (t.isMokash) return t.isIncoming ? 'Deposit' : 'Withdrawal';
-  return t.isIncoming ? 'Received' : ExpenseCategory.of(t).label;
-}
-
 IconData _rowIcon(Transaction t) {
   if (t.isIncoming) return LucideIcons.arrowDownLeft;
   if (t.isMokash) return LucideIcons.arrowUpRight;
@@ -836,11 +831,15 @@ class TransactionRow extends StatelessWidget {
     super.key,
     required this.transaction,
     this.hidden = false,
+    this.label,
     this.onTap,
   });
 
   final Transaction transaction;
   final bool hidden;
+
+  /// The user's label for where the money went, shown before the kind.
+  final String? label;
   final VoidCallback? onTap;
 
   @override
@@ -867,8 +866,28 @@ class TransactionRow extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 2),
-                Text(
-                  '${kindLabel(t)} · ${timeLabel(t.date)}',
+                Text.rich(
+                  TextSpan(
+                    children: [
+                      if (label != null) ...[
+                        const WidgetSpan(
+                          alignment: PlaceholderAlignment.middle,
+                          child: Icon(
+                            LucideIcons.tag,
+                            size: 12,
+                            color: AppColors.accent,
+                          ),
+                        ),
+                        TextSpan(
+                          text: ' $label · ',
+                          style: const TextStyle(color: AppColors.accent),
+                        ),
+                      ],
+                      TextSpan(text: '${kindOf(t)} · ${timeLabel(t.date)}'),
+                    ],
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
@@ -910,12 +929,16 @@ class DayGroup extends StatelessWidget {
     required this.day,
     required this.transactions,
     this.hidden = false,
+    this.labelOf,
     this.onTap,
   });
 
   final DateTime day;
   final List<Transaction> transactions;
   final bool hidden;
+
+  /// Each row's label, if the list shows labels.
+  final String? Function(Transaction)? labelOf;
   final ValueChanged<Transaction>? onTap;
 
   @override
@@ -943,6 +966,7 @@ class DayGroup extends StatelessWidget {
               TransactionRow(
                 transaction: transactions[i],
                 hidden: hidden,
+                label: labelOf?.call(transactions[i]),
                 onTap: tap == null ? null : () => tap(transactions[i]),
               ),
             ],

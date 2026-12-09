@@ -139,16 +139,19 @@ String counterpartyOf(Transaction t) {
   return t.isIncoming ? 'Money received' : 'Money sent';
 }
 
-/// Short type for a statement row, e.g. "Received" or "Payment".
+/// Short type for a statement row, e.g. "Received" or "Merchant".
 String kindOf(Transaction t) {
   if (t.isMokash) return t.isIncoming ? 'Deposit' : 'Withdrawal';
   if (t.isIncoming) return 'Received';
-  if (t.description.toLowerCase().contains('withdrawn')) return 'Cash out';
+  final text = t.description.toLowerCase();
+  if (text.contains('withdrawn')) return 'Cash out';
+  // Money out that names a bank went to one, e.g. "... to X at IMBANK".
+  if (text.contains('bank')) return 'Bank';
   return switch (ExpenseCategory.of(t)) {
     ExpenseCategory.airtime => 'Airtime',
     ExpenseCategory.electricity => 'Cash Power',
     ExpenseCategory.transfer => 'Transfer',
-    ExpenseCategory.payment => 'Payment',
+    ExpenseCategory.payment => 'Merchant',
     ExpenseCategory.savings => 'To MoKash',
     ExpenseCategory.other => 'Other',
   };

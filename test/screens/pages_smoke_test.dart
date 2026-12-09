@@ -8,6 +8,7 @@ import 'package:momoapp/screens/home_view.dart';
 import 'package:momoapp/screens/report_view.dart';
 import 'package:momoapp/screens/transactions.dart';
 import 'package:momoapp/services/budget_store.dart';
+import 'package:momoapp/services/label_store.dart';
 import 'package:momoapp/services/payment_service.dart';
 import 'package:momoapp/services/money_store.dart';
 import 'package:momoapp/services/notice_store.dart';
@@ -62,7 +63,8 @@ class _FakeSms extends SmsService {
       Transaction(
         amount: 500,
         description: 'Your payment of 500 RWF to MTN Rwandacell airtime',
-        date: daysAgo(0),
+        // A second apart: labels key on the SMS time, which real SMS never share.
+        date: daysAgo(0).subtract(const Duration(seconds: 1)),
         isIncoming: false,
         isPayment: true,
       ),
@@ -131,6 +133,7 @@ void main() {
   late MoneyStore money;
   late BudgetStore budget;
   late NoticeStore notices;
+  late LabelStore labels;
 
   setUp(() async {
     SharedPreferencesAsyncPlatform.instance =
@@ -141,6 +144,8 @@ void main() {
     await budget.load();
     notices = NoticeStore(preferences: SharedPreferencesAsync());
     await notices.load();
+    labels = LabelStore(preferences: SharedPreferencesAsync());
+    await labels.load();
   });
 
   for (final scale in [1.0, 1.3]) {
@@ -174,7 +179,12 @@ void main() {
 
       testWidgets('Report opens the wraps, insights and statement',
           (tester) async {
-        await _pumpPage(tester, ReportView(store: money, notices: notices),
+        await labels.setLabel(
+          money.transactions.firstWhere((t) => t.amount == 1250000),
+          'Fuel',
+        );
+        await _pumpPage(
+            tester, ReportView(store: money, notices: notices, labels: labels),
             textScale: scale);
         expect(find.text('Report'), findsOneWidget);
 
@@ -197,14 +207,36 @@ void main() {
         await tester.pumpAndSettle();
         // Every transaction is only in the PDF.
         expect(find.text('DEBIT'), findsNothing);
-        await tester.scrollUntilVisible(find.text('In and out over time'), 200);
-        await tester.scrollUntilVisible(find.text('Who you paid most'), 200);
+        // Money in and out, each with how many transactions.
+        expect(find.text('Money in'), findsOneWidget);
+        expect(find.text('Money out'), findsOneWidget);
+        expect(find.textContaining(' transaction'), findsWidgets);
+        // The page, not the day grid that scrolls sideways inside it.
+        final page = find.byWidgetPredicate(
+          (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+        );
+        await tester.scrollUntilVisible(
+          find.text('Money out by day'),
+          200,
+          scrollable: page,
+        );
+        await tester.scrollUntilVisible(
+          find.text('Your labels'),
+          200,
+          scrollable: page,
+        );
+        expect(find.text('Fuel'), findsOneWidget);
+        await tester.scrollUntilVisible(
+          find.text('Who you paid most'),
+          200,
+          scrollable: page,
+        );
         expect(
           find.text('Bartholomew Fitzgerald-Nshimiyimana'),
           findsOneWidget,
         );
-        // The back arrow has scrolled away with the page.
-        Navigator.of(tester.element(find.text('Who you paid most'))).pop();
+        // The header stays put, so the back arrow is still there.
+        await tester.tap(find.byIcon(LucideIcons.arrowLeft));
         await tester.pumpAndSettle();
 
         await tester.tap(find.bySemanticsLabel('Get statement'));
@@ -330,7 +362,8 @@ void main() {
 
       testWidgets('Transactions searches, opens details and clears filters',
           (tester) async {
-        await _pumpPage(tester, Transactions(store: money), textScale: scale);
+        await _pumpPage(tester, Transactions(store: money, labels: labels),
+            textScale: scale);
         expect(find.text('6 total · 6 shown'), findsOneWidget);
 
         await tester.enterText(find.byType(TextField), 'Jo');
@@ -351,41 +384,79 @@ void main() {
         expect(find.text('6 total · 6 shown'), findsOneWidget);
       });
 
-      testWidgets('Transactions summary tiles filter the list', (tester) async {
-        await _pumpPage(tester, Transactions(store: money), textScale: scale);
+      testWidgets('Transactions filters money in and out per account',
+          (tester) async {
+        await _pumpPage(
+          tester,
+          Transactions(store: money, labels: labels),
+          textScale: scale,
+        );
 
-        // Three MoMo payments, and MoKash's one row is left alone.
-        await tester.tap(find.bySemanticsLabel('Payments'));
+        // Four MoMo payments out, and MoKash's one row is left alone.
+        await tester.tap(find.bySemanticsLabel('Money out'));
         await tester.pumpAndSettle();
-        expect(find.text('6 total · 4 shown'), findsOneWidget);
+        expect(find.text('6 total · 5 shown'), findsOneWidget);
 
-        await tester.tap(find.bySemanticsLabel('Payments'));
+        await tester.tap(find.bySemanticsLabel('Money out'));
         await tester.pumpAndSettle();
         expect(find.text('6 total · 6 shown'), findsOneWidget);
 
-        // The All tile clears whichever filter is on.
-        await tester.tap(find.bySemanticsLabel('Payments'));
+        // All clears whichever filter is on.
+        await tester.tap(find.bySemanticsLabel('Money out'));
         await tester.pumpAndSettle();
         await tester.tap(find.bySemanticsLabel('All'));
         await tester.pumpAndSettle();
         expect(find.text('6 total · 6 shown'), findsOneWidget);
 
-        await tester.tap(find.bySemanticsLabel('Income'));
+        await tester.tap(find.bySemanticsLabel('Money in'));
         await tester.pumpAndSettle();
         expect(find.text('6 total · 2 shown'), findsOneWidget);
 
         // Each account keeps its own filter: one never changes the other.
-        await tester.tap(find.bySemanticsLabel('Income'));
-        await tester.tap(find.bySemanticsLabel('Payments'));
+        await tester.tap(find.bySemanticsLabel('Money in'));
+        await tester.tap(find.bySemanticsLabel('Money out'));
         await tester.pumpAndSettle();
-        expect(find.text('MOMO  3'), findsOneWidget);
+        expect(find.text('MOMO  4'), findsOneWidget);
         expect(find.text('MOKASH  1'), findsOneWidget);
         await tester.tap(find.textContaining('MOKASH').first);
         await tester.pumpAndSettle();
-        await tester.tap(find.bySemanticsLabel('Withdrawals'));
+        await tester.tap(find.bySemanticsLabel('Money out'));
         await tester.pumpAndSettle();
         expect(find.text('MOKASH  0'), findsOneWidget);
-        expect(find.text('MOMO  3'), findsOneWidget);
+        expect(find.text('MOMO  4'), findsOneWidget);
+      });
+
+      testWidgets('Transactions labels where money out went', (tester) async {
+        await _pumpPage(
+          tester,
+          Transactions(store: money, labels: labels),
+          textScale: scale,
+        );
+
+        await tester.tap(find.textContaining('to Bartholomew').first);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('ADD LABEL'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('FUEL'));
+        await tester.pumpAndSettle();
+
+        final transfer =
+            money.transactions.firstWhere((t) => t.amount == 1250000);
+        expect(labels.labelOf(transfer), 'Fuel');
+        // The detail sheet now shows the label in place of the button.
+        expect(find.text('ADD LABEL'), findsNothing);
+        expect(find.text('FUEL'), findsOneWidget);
+
+        // Money in takes no label.
+        await tester.tapAt(const Offset(20, 20));
+        await tester.pumpAndSettle();
+        // The list row shows the label too.
+        expect(find.textContaining('Fuel'), findsOneWidget);
+        await tester.tap(find.bySemanticsLabel('Money in'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('You have received 30,000 RWF from Jo'));
+        await tester.pumpAndSettle();
+        expect(find.text('ADD LABEL'), findsNothing);
       });
     });
   }
