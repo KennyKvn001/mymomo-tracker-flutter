@@ -24,6 +24,22 @@ void main() {
     expect(weekStart(DateTime(2026, 12, 6, 23, 59)), DateTime(2026, 11, 30));
   });
 
+  test('WrapPeriod looks back on the last full week or month', () {
+    final wednesday = DateTime(2026, 12, 9, 12);
+    expect(WrapPeriod.week.startBefore(wednesday), DateTime(2026, 11, 30));
+    expect(
+      WrapPeriod.week.startBefore(wednesday, back: 2),
+      DateTime(2026, 11, 23),
+    );
+    final january = WrapPeriod.month.statementBefore(
+      [_tx(DateTime(2026, 12, 31, 23), 10), _tx(DateTime(2027, 1, 1), 99)],
+      DateTime(2027, 1, 15),
+    );
+    expect(january.start, DateTime(2026, 12));
+    expect(january.lastDay, DateTime(2026, 12, 31));
+    expect(january.debit, 10);
+  });
+
   test('Statement.week keeps Monday to Sunday, oldest first, with totals', () {
     final monday = DateTime(2026, 11, 30);
     final statement = Statement.week([

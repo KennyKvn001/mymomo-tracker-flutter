@@ -501,81 +501,66 @@ class BigAmount extends StatelessWidget {
   }
 }
 
-class StatTile extends StatelessWidget {
-  const StatTile({
-    super.key,
-    required this.label,
-    required this.value,
-    this.valueColor = AppColors.ink,
-    this.caption,
-    this.onTap,
-    this.selected = false,
-  });
+/// One button of an [ActionRow]: an icon over a caps label.
+typedef RowAction = ({IconData icon, String label, VoidCallback onTap});
 
-  final String label;
-  final String value;
-  final Color valueColor;
-  final String? caption;
+/// Joined bricks in one row, each an icon over a caps label: the Home money
+/// moves, and filters when [selected] names the active one.
+class ActionRow extends StatelessWidget {
+  const ActionRow({super.key, required this.actions, this.selected});
 
-  /// Makes the tile a toggle, e.g. a filter. [selected] outlines it.
-  final VoidCallback? onTap;
-  final bool selected;
+  final List<RowAction> actions;
+
+  /// Index of the action outlined as on; null when none is a toggle.
+  final int? selected;
 
   @override
   Widget build(BuildContext context) {
-    final tap = onTap;
-    final card = _card();
-    if (tap == null) return card;
-    return Semantics(
-      selected: selected,
-      child: Pressable(onTap: tap, child: card),
-    );
-  }
-
-  Widget _card() {
-    final note = caption;
-    return LedgerCard(
-      borderColor: selected ? AppColors.accent : null,
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w700,
-              color: AppColors.inkSoft,
-            ),
-          ),
-          const SizedBox(height: 12),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: Text(
-              value,
-              style: TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.w800,
-                color: valueColor,
-                letterSpacing: -0.3,
-                fontFeatures: kTabularFigures,
+          for (final (i, action) in actions.indexed) ...[
+            if (i > 0) const BrickJoint.beside(),
+            Expanded(
+              child: LedgerCard(
+                padding: EdgeInsets.zero,
+                color: i == selected ? AppColors.accentTint : AppColors.surface,
+                borderColor: i == selected ? AppColors.accent : null,
+                child: Semantics(
+                  button: true,
+                  selected: selected == null ? null : i == selected,
+                  label: action.label,
+                  excludeSemantics: true,
+                  child: InkWell(
+                    onTap: action.onTap,
+                    borderRadius: AppRadius.card,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(6, 18, 6, 18),
+                      child: Column(
+                        children: [
+                          Icon(action.icon, size: 20, color: AppColors.accent),
+                          const SizedBox(height: 6),
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              action.label.toUpperCase(),
+                              maxLines: 1,
+                              style: kCapsLabel.copyWith(
+                                fontSize: 10.5,
+                                letterSpacing: 0.6,
+                                color: AppColors.ink,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
               ),
             ),
-          ),
-          if (note != null)
-            Text(
-              note,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
-                color: AppColors.inkFaint,
-              ),
-            ),
+          ],
         ],
       ),
     );

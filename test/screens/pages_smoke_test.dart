@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart' show LucideIcons;
+import 'package:momoapp/models/statement.dart';
 import 'package:momoapp/models/transaction.dart';
 import 'package:momoapp/screens/budget_view.dart';
 import 'package:momoapp/screens/home_view.dart';
@@ -9,6 +10,7 @@ import 'package:momoapp/screens/transactions.dart';
 import 'package:momoapp/services/budget_store.dart';
 import 'package:momoapp/services/payment_service.dart';
 import 'package:momoapp/services/money_store.dart';
+import 'package:momoapp/services/notice_store.dart';
 import 'package:momoapp/services/sms_service.dart';
 import 'package:momoapp/theme/app_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -128,6 +130,7 @@ Future<void> _pumpPage(
 void main() {
   late MoneyStore money;
   late BudgetStore budget;
+  late NoticeStore notices;
 
   setUp(() async {
     SharedPreferencesAsyncPlatform.instance =
@@ -136,6 +139,8 @@ void main() {
     budget = BudgetStore(preferences: SharedPreferencesAsync());
     await money.load();
     await budget.load();
+    notices = NoticeStore(preferences: SharedPreferencesAsync());
+    await notices.load();
   });
 
   for (final scale in [1.0, 1.3]) {
@@ -148,6 +153,7 @@ void main() {
           HomeView(
             store: money,
             budget: budget,
+            notices: notices,
             onOpenTransactions: () => openedTransactions = true,
           ),
           textScale: scale,
@@ -166,9 +172,10 @@ void main() {
         expect(openedTransactions, isTrue);
       });
 
-      testWidgets('Report opens the weekly wrap, insights and statement',
+      testWidgets('Report opens the wraps, insights and statement',
           (tester) async {
-        await _pumpPage(tester, ReportView(store: money), textScale: scale);
+        await _pumpPage(tester, ReportView(store: money, notices: notices),
+            textScale: scale);
         expect(find.text('Report'), findsOneWidget);
 
         await tester.tap(find.bySemanticsLabel('Weekly wrap'));
@@ -176,6 +183,15 @@ void main() {
         expect(find.textContaining('WEEKLY WRAP'), findsOneWidget);
         await tester.tap(find.byIcon(LucideIcons.arrowLeft));
         await tester.pumpAndSettle();
+
+        await tester.tap(find.bySemanticsLabel('Monthly wrap'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('MONTHLY WRAP'), findsOneWidget);
+        await tester.tap(find.byIcon(LucideIcons.arrowLeft));
+        await tester.pumpAndSettle();
+        // Opened, so neither wrap is unread any more.
+        expect(
+            notices.unread(money.transactions, DateTime.now()).wraps, isEmpty);
 
         await tester.tap(find.bySemanticsLabel('Insights'));
         await tester.pumpAndSettle();
@@ -204,6 +220,7 @@ void main() {
           HomeView(
             store: money,
             budget: budget,
+            notices: notices,
             onOpenTransactions: () {},
             payments: payments,
           ),
@@ -246,28 +263,48 @@ void main() {
         expect(payments.menus.last, kMokashMenuUssd);
       });
 
-      testWidgets('Home bell lists budget warnings and money received',
-          (tester) async {
+      testWidgets(
+          'Home bell counts money received and limits used up, and '
+          'drops them once read', (tester) async {
         await budget.setMonthlyLimit(1000);
+        // Wraps depend on today's date, so they are read to fix the count.
+        final now = DateTime.now();
+        for (final period in WrapPeriod.values) {
+          await notices.markWrapRead(period, period.startBefore(now));
+        }
         await _pumpPage(
           tester,
-          HomeView(store: money, budget: budget, onOpenTransactions: () {}),
+          HomeView(
+            store: money,
+            budget: budget,
+            notices: notices,
+            onOpenTransactions: () {},
+          ),
           textScale: scale,
         );
 
-        await tester.tap(find.bySemanticsLabel('Notifications'));
+        // 30,000 from Jo into MoMo, 25,000 into MoKash and the budget.
+        await tester.tap(find.bySemanticsLabel('Notifications, 3 unread'));
         await tester.pumpAndSettle();
 
         Finder inSheet(Finder finder) =>
             find.descendant(of: find.byType(BottomSheet), matching: finder);
-        expect(inSheet(find.text('Monthly budget passed')), findsOneWidget);
         expect(inSheet(find.text('MONEY RECEIVED')), findsOneWidget);
-        expect(
-          inSheet(find.textContaining('received 30,000 RWF')),
-          findsOneWidget,
-        );
-        // MoKash deposits are the user's own money moving, not money received.
-        expect(inSheet(find.textContaining('to your Mokash')), findsNothing);
+        expect(inSheet(find.text('Your MoMo wallet')), findsOneWidget);
+        expect(inSheet(find.textContaining('Into MoMo')), findsOneWidget);
+        expect(inSheet(find.textContaining('Into MoKash')), findsOneWidget);
+        expect(inSheet(find.text('Monthly budget is used up')), findsOneWidget);
+        // Money in only: no payments.
+        expect(inSheet(find.textContaining('Cash Power')), findsNothing);
+
+        // Seen, so read: the badge goes and the bell is empty next time.
+        await tester.tapAt(const Offset(20, 20));
+        await tester.pumpAndSettle();
+        await tester.tap(find.bySemanticsLabel('Notifications'));
+        await tester.pumpAndSettle();
+        expect(inSheet(find.text('MONEY RECEIVED')), findsNothing);
+        expect(inSheet(find.text('BUDGET')), findsNothing);
+        expect(inSheet(find.textContaining('all caught up')), findsOneWidget);
       });
 
       testWidgets('Budget goes from empty to what is left after saving',
@@ -317,32 +354,38 @@ void main() {
       testWidgets('Transactions summary tiles filter the list', (tester) async {
         await _pumpPage(tester, Transactions(store: money), textScale: scale);
 
-        await tester.tap(find.text('Payments'));
+        // Three MoMo payments, and MoKash's one row is left alone.
+        await tester.tap(find.bySemanticsLabel('Payments'));
         await tester.pumpAndSettle();
-        expect(find.text('6 total · 3 shown'), findsOneWidget);
+        expect(find.text('6 total · 4 shown'), findsOneWidget);
 
-        await tester.tap(find.text('Payments'));
+        await tester.tap(find.bySemanticsLabel('Payments'));
         await tester.pumpAndSettle();
         expect(find.text('6 total · 6 shown'), findsOneWidget);
 
         // The All tile clears whichever filter is on.
-        await tester.tap(find.text('Payments'));
+        await tester.tap(find.bySemanticsLabel('Payments'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('All'));
+        await tester.tap(find.bySemanticsLabel('All'));
         await tester.pumpAndSettle();
         expect(find.text('6 total · 6 shown'), findsOneWidget);
 
-        await tester.tap(find.text('Income'));
+        await tester.tap(find.bySemanticsLabel('Income'));
         await tester.pumpAndSettle();
         expect(find.text('6 total · 2 shown'), findsOneWidget);
 
-        // MoKash has no Payments tile, so that filter is dropped there.
-        await tester.tap(find.text('Income'));
-        await tester.tap(find.text('Payments'));
+        // Each account keeps its own filter: one never changes the other.
+        await tester.tap(find.bySemanticsLabel('Income'));
+        await tester.tap(find.bySemanticsLabel('Payments'));
         await tester.pumpAndSettle();
+        expect(find.text('MOMO  3'), findsOneWidget);
+        expect(find.text('MOKASH  1'), findsOneWidget);
         await tester.tap(find.textContaining('MOKASH').first);
         await tester.pumpAndSettle();
-        expect(find.text('6 total · 6 shown'), findsOneWidget);
+        await tester.tap(find.bySemanticsLabel('Withdrawals'));
+        await tester.pumpAndSettle();
+        expect(find.text('MOKASH  0'), findsOneWidget);
+        expect(find.text('MOMO  3'), findsOneWidget);
       });
     });
   }

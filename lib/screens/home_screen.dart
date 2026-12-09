@@ -4,6 +4,7 @@ import 'package:shadcn_ui/shadcn_ui.dart' show LucideIcons;
 
 import '../services/budget_store.dart';
 import '../services/money_store.dart';
+import '../services/notice_store.dart';
 import '../services/notification_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/ledger.dart';
@@ -27,6 +28,7 @@ class _HomeScreenState extends State<HomeScreen> {
   final PageController _pageController = PageController();
   final MoneyStore _money = MoneyStore();
   final BudgetStore _budget = BudgetStore()..load();
+  final NoticeStore _notices = NoticeStore()..load();
 
   /// Screens opened from a tab (e.g. the report from the bell) are pushed
   /// here, so the nav stays on screen under them.
@@ -52,6 +54,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _pageController.dispose();
     _money.dispose();
     _budget.dispose();
+    _notices.dispose();
     super.dispose();
   }
 
@@ -118,11 +121,12 @@ class _HomeScreenState extends State<HomeScreen> {
             HomeView(
               store: _money,
               budget: _budget,
+              notices: _notices,
               onOpenTransactions: () => _onItemTapped(_transactionsIndex),
             ),
             Transactions(store: _money),
             BudgetView(store: _money, budget: _budget),
-            ReportView(store: _money),
+            ReportView(store: _money, notices: _notices),
           ],
         ),
       ],

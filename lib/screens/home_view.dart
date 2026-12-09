@@ -7,6 +7,7 @@ import '../models/statement.dart';
 import '../models/transaction.dart';
 import '../services/budget_store.dart';
 import '../services/money_store.dart';
+import '../services/notice_store.dart';
 import '../services/payment_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/format.dart';
@@ -18,9 +19,6 @@ import 'send_money_sheet.dart';
 
 const _recentLimit = 5;
 
-/// Money received this long ago or less shows in the notifications.
-const _receivedWindow = Duration(days: 7);
-
 /// Wallet home as joined bricks: header, swipeable MoMo/MoKash balance,
 /// this month's flow and recent activity.
 class HomeView extends StatefulWidget {
@@ -28,12 +26,14 @@ class HomeView extends StatefulWidget {
     super.key,
     required this.store,
     required this.budget,
+    required this.notices,
     required this.onOpenTransactions,
     this.payments,
   });
 
   final MoneyStore store;
   final BudgetStore budget;
+  final NoticeStore notices;
 
   /// Defaults to the real dialler; tests pass a fake.
   final PaymentService? payments;
@@ -73,40 +73,35 @@ class _HomeViewState extends State<HomeView> {
     );
   }
 
-  void _openNotifications(List<Transaction> momo) {
-    final now = DateTime.now();
-    final summary = SpendingSummary.forMonth(widget.store.transactions, now);
-    final thisWeek = weekStart(now);
-    final lastWeek = Statement.week(
-      momo,
-      DateTime(thisWeek.year, thisWeek.month, thisWeek.day - 7),
-    );
+  /// Shows what is unread. Money received and used-up limits count as read
+  /// once shown; a wrap stays until it is opened.
+  void _openNotifications(Notices unread) {
     showModalBottomSheet<void>(
       context: context,
       useRootNavigator: true,
       builder: (sheetContext) => _NotificationsSheet(
-        warnings: widget.budget.warningsFor(summary),
-        received: momo
-            .where((t) =>
-                t.isIncoming && now.difference(t.date) <= _receivedWindow)
-            .take(_recentLimit)
-            .toList(),
+        unread: unread,
         hidden: _hidden,
-        lastWeek: lastWeek.items.isEmpty ? null : lastWeek,
-        onOpenReport: () {
+        onOpenWrap: (period) {
           Navigator.pop(sheetContext);
-          _openWeeklyWrap();
+          openWrap(
+            context,
+            store: widget.store,
+            notices: widget.notices,
+            period: period,
+          );
         },
       ),
     );
-  }
-
-  void _openWeeklyWrap() => Navigator.push(
-        context,
-        MaterialPageRoute<void>(
-          builder: (_) => WeeklyWrapView(store: widget.store),
-        ),
+    widget.notices.markLimitsRead(unread.limitsPassed, DateTime.now());
+    if (unread.received.isNotEmpty) {
+      widget.notices.markReceivedRead(
+        unread.received
+            .map((t) => t.date)
+            .reduce((a, b) => a.isAfter(b) ? a : b),
       );
+    }
+  }
 
   void _onAccountChanged(int page) {
     HapticFeedback.selectionClick();
@@ -116,12 +111,24 @@ class _HomeViewState extends State<HomeView> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: widget.store,
+      listenable:
+          Listenable.merge([widget.store, widget.budget, widget.notices]),
       builder: (context, _) {
         final store = widget.store;
         final snapshot = store.snapshot;
         final momo = snapshot?.momo ?? const <Transaction>[];
         final mokash = snapshot?.mokash ?? const <Transaction>[];
+        final now = DateTime.now();
+        final unread = widget.notices.unread(
+          store.transactions,
+          now,
+          warnings: widget.budget.warningsFor(
+            SpendingSummary.forMonth(store.transactions, now),
+          ),
+        );
+        final unreadCount = unread.received.length +
+            unread.wraps.length +
+            unread.limitsPassed.length;
         // Header and balances stay put; only the flow and recent list scroll.
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -140,10 +147,18 @@ class _HomeViewState extends State<HomeView> {
                     title: 'My wallet',
                     subtitle: _greeting(DateTime.now()),
                     trailing: [
-                      RoundIconButton(
-                        icon: LucideIcons.bell,
-                        label: 'Notifications',
-                        onTap: () => _openNotifications(momo),
+                      Badge.count(
+                        count: unreadCount,
+                        isLabelVisible: unreadCount > 0,
+                        backgroundColor: AppColors.fill,
+                        textColor: AppColors.onFill,
+                        child: RoundIconButton(
+                          icon: LucideIcons.bell,
+                          label: unreadCount > 0
+                              ? 'Notifications, $unreadCount unread'
+                              : 'Notifications',
+                          onTap: () => _openNotifications(unread),
+                        ),
                       ),
                     ],
                   ),
@@ -203,9 +218,9 @@ class _HomeViewState extends State<HomeView> {
                   // Fades to the other account's moves on a swipe.
                   AnimatedSwitcher(
                     duration: const Duration(milliseconds: 200),
-                    child: _MoneyMoves(
+                    child: ActionRow(
                       key: ValueKey(_isMokash),
-                      moves: _isMokash
+                      actions: _isMokash
                           ? [
                               (
                                 icon: LucideIcons.wallet,
@@ -479,63 +494,6 @@ class _AccountBalance extends StatelessWidget {
   }
 }
 
-/// Money moves for the account on show, styled like the nav: icon over a
-/// caps label, each its own brick joined to the next.
-class _MoneyMoves extends StatelessWidget {
-  const _MoneyMoves({super.key, required this.moves});
-
-  final List<({IconData icon, String label, VoidCallback onTap})> moves;
-
-  @override
-  Widget build(BuildContext context) {
-    return IntrinsicHeight(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (final (i, move) in moves.indexed) ...[
-            if (i > 0) const BrickJoint.beside(),
-            Expanded(
-              child: LedgerCard(
-                padding: EdgeInsets.zero,
-                child: Semantics(
-                  button: true,
-                  label: move.label,
-                  excludeSemantics: true,
-                  child: InkWell(
-                    onTap: move.onTap,
-                    borderRadius: AppRadius.card,
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(6, 18, 6, 18),
-                      child: Column(
-                        children: [
-                          Icon(move.icon, size: 20, color: AppColors.accent),
-                          const SizedBox(height: 6),
-                          FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(
-                              move.label.toUpperCase(),
-                              maxLines: 1,
-                              style: kCapsLabel.copyWith(
-                                fontSize: 10.5,
-                                letterSpacing: 0.6,
-                                color: AppColors.ink,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
 /// A label over an amount, e.g. Money in inside the month's flow brick.
 class _Figure extends StatelessWidget {
   const _Figure({
@@ -612,49 +570,46 @@ class _PageDots extends StatelessWidget {
   }
 }
 
-/// Budget limits nearly or fully spent, last week's report and money
-/// received lately.
-/// shortcut: no read state, so the bell has no unread badge; store the seen
-/// items if a badge is wanted.
+/// Unread notices: limits used up and money received since the bell was
+/// last opened, and wraps not opened yet. Read ones are not shown.
 class _NotificationsSheet extends StatelessWidget {
   const _NotificationsSheet({
-    required this.warnings,
-    required this.received,
+    required this.unread,
     required this.hidden,
-    required this.lastWeek,
-    required this.onOpenReport,
+    required this.onOpenWrap,
   });
 
-  final List<BudgetWarning> warnings;
-
-  /// Last week's MoMo statement; null when the week had no activity.
-  final Statement? lastWeek;
-  final VoidCallback onOpenReport;
-
-  /// MoMo money in, newest first.
-  final List<Transaction> received;
+  final Notices unread;
   final bool hidden;
+  final ValueChanged<WrapPeriod> onOpenWrap;
 
   @override
   Widget build(BuildContext context) {
-    final report = lastWeek;
     final groups = [
-      if (warnings.isNotEmpty)
+      if (unread.limitsPassed.isNotEmpty)
         _NoticeGroup(
           label: 'Budget',
-          children: [for (final w in warnings) _BudgetWarningRow(w)],
+          children: [
+            for (final w in unread.limitsPassed) _LimitPassedRow(w),
+          ],
         ),
-      if (report != null)
+      if (unread.wraps.isNotEmpty)
         _NoticeGroup(
-          label: 'Weekly wrap',
-          children: [_ReportReadyRow(report: report, onTap: onOpenReport)],
+          label: 'Wraps',
+          children: [
+            for (final wrap in unread.wraps)
+              _WrapReadyRow(
+                wrap: wrap,
+                onTap: () => onOpenWrap(wrap.period),
+              ),
+          ],
         ),
-      if (received.isNotEmpty)
+      if (unread.received.isNotEmpty)
         _NoticeGroup(
           label: 'Money received',
           children: [
-            for (final t in received)
-              TransactionRow(transaction: t, hidden: hidden),
+            for (final t in unread.received)
+              _ReceivedRow(transaction: t, hidden: hidden),
           ],
         ),
     ];
@@ -712,22 +667,21 @@ class _NoticeGroup extends StatelessWidget {
   }
 }
 
-class _BudgetWarningRow extends StatelessWidget {
-  const _BudgetWarningRow(this.warning);
+class _LimitPassedRow extends StatelessWidget {
+  const _LimitPassedRow(this.warning);
 
   final BudgetWarning warning;
 
   @override
   Widget build(BuildContext context) {
-    final passed = warning.usedShare >= 1;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 12),
       child: Row(
         children: [
-          Icon(
+          const Icon(
             LucideIcons.triangleAlert,
             size: 22,
-            color: passed ? AppColors.danger : AppColors.warning,
+            color: AppColors.danger,
           ),
           const SizedBox(width: 14),
           Expanded(
@@ -735,9 +689,7 @@ class _BudgetWarningRow extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  passed
-                      ? '${warning.name} passed'
-                      : '${warning.name} almost used',
+                  '${warning.name} is used up',
                   style: const TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w700,
@@ -746,7 +698,6 @@ class _BudgetWarningRow extends StatelessWidget {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  // Floor, so 99.6% never reads as 100% while not passed.
                   '${(warning.usedShare * 100).floor()}% used this month',
                   style: const TextStyle(
                     fontSize: 13,
@@ -763,14 +714,74 @@ class _BudgetWarningRow extends StatelessWidget {
   }
 }
 
-class _ReportReadyRow extends StatelessWidget {
-  const _ReportReadyRow({required this.report, required this.onTap});
+/// Who sent money, which account it went to, when, and how much.
+class _ReceivedRow extends StatelessWidget {
+  const _ReceivedRow({required this.transaction, required this.hidden});
 
-  final Statement report;
+  final Transaction transaction;
+  final bool hidden;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = transaction;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Row(
+        children: [
+          const CircleIcon(LucideIcons.arrowDownLeft),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  counterpartyOf(t),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.ink,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Into ${t.isMokash ? 'MoKash' : 'MoMo'} · '
+                  '${dayLabel(t.date)}, ${timeLabel(t.date)}',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.inkSoft,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          Text(
+            hidden ? '•••' : signedAmount(t.amount, isIncoming: true),
+            style: const TextStyle(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w800,
+              color: AppColors.income,
+              fontFeatures: kTabularFigures,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _WrapReadyRow extends StatelessWidget {
+  const _WrapReadyRow({required this.wrap, required this.onTap});
+
+  final UnreadWrap wrap;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
+    final report = wrap.statement;
     final count = report.items.length;
     return InkWell(
       onTap: onTap,
@@ -785,7 +796,8 @@ class _ReportReadyRow extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'How you spent ${rangeLabel(report.start, report.lastDay)}',
+                    '${wrap.period == WrapPeriod.week ? 'Weekly' : 'Monthly'}'
+                    ' wrap is ready',
                     style: const TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.w700,
@@ -794,8 +806,8 @@ class _ReportReadyRow extends StatelessWidget {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    '$count ${count == 1 ? 'transaction' : 'transactions'}'
-                    ' · tap to open',
+                    '${rangeLabel(report.start, report.lastDay)} · $count '
+                    '${count == 1 ? 'transaction' : 'transactions'}',
                     style: const TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w600,

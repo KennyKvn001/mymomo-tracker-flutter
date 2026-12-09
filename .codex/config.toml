@@ -1,0 +1,3 @@
+[mcp_servers.dart]
+command = "/Users/mugishakennykevin/Development/flutter/bin/dart"
+args = ["mcp-server"]

@@ -39,21 +39,21 @@ class _TransactionsState extends State<Transactions>
       TabController(length: _accounts.length, vsync: this)
         ..addListener(_onTabChanged);
   DateTimeRange? _selectedDateRange;
-  _Flow? _flow;
+
+  /// Each account's tile filter, by tab index, so one never filters the
+  /// other.
+  final _flows = List<_Flow?>.filled(_accounts.length, null);
 
   bool get _isMokash => _tabController.index == 1;
 
   void _onTabChanged() {
-    if (!mounted) return;
-    setState(() {
-      // MoKash has no Payments tile to switch the filter back off.
-      if (_isMokash && _flow == _Flow.payment) _flow = null;
-    });
+    if (mounted) setState(() {});
   }
 
   /// Tapping the selected tile again, or the All tile (null), shows all.
   void _toggleFlow(_Flow? flow) {
-    setState(() => _flow = _flow == flow ? null : flow);
+    final account = _tabController.index;
+    setState(() => _flows[account] = _flows[account] == flow ? null : flow);
   }
 
   @override
@@ -93,11 +93,11 @@ class _TransactionsState extends State<Transactions>
     }
   }
 
-  void _clearFilters() {
+  void _clearFilters(int account) {
     setState(() {
       _searchController.clear();
       _selectedDateRange = null;
-      _flow = null;
+      _flows[account] = null;
     });
   }
 
@@ -114,10 +114,16 @@ class _TransactionsState extends State<Transactions>
             final store = widget.store;
             final all = store.transactions;
             final searched = _filtered(all);
-            final flow = _flow;
-            final shown = flow == null
-                ? searched
-                : searched.where((t) => _Flow.of(t) == flow).toList();
+            // Per account, by tab index: its transactions that pass its tile.
+            final shown = [
+              for (final (i, flow) in _flows.indexed)
+                [
+                  for (final t in searched)
+                    if (t.isMokash == (i == 1) &&
+                        (flow == null || _Flow.of(t) == flow))
+                      t,
+                ],
+            ];
             final range = _selectedDateRange;
             return RefreshIndicator(
               onRefresh: store.load,
@@ -133,8 +139,8 @@ class _TransactionsState extends State<Transactions>
                       children: [
                         ScreenTitle(
                           title: 'Transactions',
-                          subtitle:
-                              '${all.length} total · ${shown.length} shown',
+                          subtitle: '${all.length} total · '
+                              '${shown.fold(0, (sum, s) => sum + s.length)} shown',
                           trailing: [
                             RoundIconButton(
                               icon: LucideIcons.calendarDays,
@@ -152,10 +158,7 @@ class _TransactionsState extends State<Transactions>
                             children: [
                               _AccountTabs(
                                 controller: _tabController,
-                                counts: [
-                                  shown.where((t) => !t.isMokash).length,
-                                  shown.where((t) => t.isMokash).length,
-                                ],
+                                counts: [for (final s in shown) s.length],
                               ),
                               const SizedBox(height: 12),
                               _SearchField(
@@ -180,13 +183,9 @@ class _TransactionsState extends State<Transactions>
                         ),
                         if (store.snapshot != null) ...[
                           const SizedBox(height: kBrickGap),
-                          // Totals ignore the flow filter, so every tile keeps
-                          // its amount while one of them filters the list.
-                          _Summary(
-                            transactions:
-                                searched.where((t) => t.isMokash == _isMokash),
+                          _FlowFilters(
                             isMokash: _isMokash,
-                            selected: flow,
+                            selected: _flows[_tabController.index],
                             onSelect: _toggleFlow,
                           ),
                         ],
@@ -199,7 +198,7 @@ class _TransactionsState extends State<Transactions>
                       controller: _tabController,
                       children: [
                         for (var i = 0; i < _accounts.length; i++)
-                          _list(store, shown, isMokash: i == 1),
+                          _list(store, shown[i], account: i),
                       ],
                     ),
                   ),
@@ -215,8 +214,8 @@ class _TransactionsState extends State<Transactions>
   /// One account's scrolling list of days; the filters above stay put.
   Widget _list(
     MoneyStore store,
-    List<Transaction> shown, {
-    required bool isMokash,
+    List<Transaction> items, {
+    required int account,
   }) {
     final Widget body;
     if (store.snapshot == null) {
@@ -230,14 +229,13 @@ class _TransactionsState extends State<Transactions>
               child: Center(child: CircularProgressIndicator()),
             );
     } else {
-      final items = shown.where((t) => t.isMokash == isMokash).toList();
       if (items.isEmpty) {
         body = _EmptyState(
-          account: _accounts[isMokash ? 1 : 0],
+          account: _accounts[account],
           hasFilters: _searchController.text.isNotEmpty ||
               _selectedDateRange != null ||
-              _flow != null,
-          onClear: _clearFilters,
+              _flows[account] != null,
+          onClear: () => _clearFilters(account),
         );
       } else {
         return ListView(
@@ -370,15 +368,14 @@ class _SearchField extends StatelessWidget {
   }
 }
 
-class _Summary extends StatelessWidget {
-  const _Summary({
-    required this.transactions,
+/// The flow filters as one row of buttons, like the Home money moves.
+class _FlowFilters extends StatelessWidget {
+  const _FlowFilters({
     required this.isMokash,
     required this.selected,
     required this.onSelect,
   });
 
-  final Iterable<Transaction> transactions;
   final bool isMokash;
 
   /// The active flow filter; null means All.
@@ -387,48 +384,27 @@ class _Summary extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final totals = {for (final flow in _Flow.values) flow: 0.0};
-    for (final t in transactions) {
-      totals.update(_Flow.of(t), (sum) => sum + t.amount);
-    }
-    StatTile tile(_Flow flow, String label, {Color? valueColor}) => StatTile(
-          label: label,
-          value: formatAmount(totals[flow] ?? 0),
-          valueColor: valueColor ?? AppColors.ink,
-          selected: selected == flow,
-          onTap: () => onSelect(flow),
-        );
-    final tiles = [
-      StatTile(
-        label: 'All',
-        value: '${transactions.length}',
-        selected: selected == null,
-        onTap: () => onSelect(null),
+    final filters = [
+      (flow: null, icon: LucideIcons.layers, label: 'All'),
+      (
+        flow: _Flow.income,
+        icon: LucideIcons.arrowDownLeft,
+        label: isMokash ? 'Deposits' : 'Income',
       ),
-      tile(_Flow.income, isMokash ? 'Deposits' : 'Income',
-          valueColor: AppColors.income),
-      tile(_Flow.expense, isMokash ? 'Withdrawals' : 'Expenses'),
+      (
+        flow: _Flow.expense,
+        icon: LucideIcons.arrowUpRight,
+        label: isMokash ? 'Withdrawals' : 'Expenses',
+      ),
       // MoKash never makes merchant payments.
-      if (!isMokash) tile(_Flow.payment, 'Payments'),
+      if (!isMokash)
+        (flow: _Flow.payment, icon: LucideIcons.shoppingBag, label: 'Payments'),
     ];
-    // Four amounts in one row would shrink unreadably, so MoMo gets a 2x2.
-    final columns = tiles.length == 4 ? 2 : tiles.length;
-    return Column(
-      children: [
-        for (var row = 0; row < tiles.length; row += columns) ...[
-          if (row > 0) const SizedBox(height: kBrickGap),
-          IntrinsicHeight(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (var i = row; i < row + columns; i++) ...[
-                  if (i > row) const BrickJoint.beside(),
-                  Expanded(child: tiles[i]),
-                ],
-              ],
-            ),
-          ),
-        ],
+    return ActionRow(
+      selected: filters.indexWhere((f) => f.flow == selected),
+      actions: [
+        for (final f in filters)
+          (icon: f.icon, label: f.label, onTap: () => onSelect(f.flow)),
       ],
     );
   }

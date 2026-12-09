@@ -10,6 +10,7 @@ import 'package:share_plus/share_plus.dart';
 import '../models/statement.dart';
 import '../models/transaction.dart';
 import '../services/money_store.dart';
+import '../services/notice_store.dart';
 import '../services/report_pdf.dart';
 import '../theme/app_theme.dart';
 import '../utils/format.dart';
@@ -27,16 +28,22 @@ const _weeklyUpTo = 92;
 /// Only the latest bars are kept so each stays wide enough to read.
 const _maxBars = 14;
 
-/// Report tab: the weekly wrap, insights and statements, each opened as its
-/// own screen above the nav.
+/// Report tab: the weekly and monthly wraps, insights and statements, each
+/// opened as its own screen above the nav.
 class ReportView extends StatelessWidget {
-  const ReportView({super.key, required this.store});
+  const ReportView({super.key, required this.store, required this.notices});
 
   final MoneyStore store;
+  final NoticeStore notices;
 
   void _open(BuildContext context, Widget page) {
     HapticFeedback.selectionClick();
     Navigator.push(context, MaterialPageRoute<void>(builder: (_) => page));
+  }
+
+  void _openWrap(BuildContext context, WrapPeriod period) {
+    HapticFeedback.selectionClick();
+    openWrap(context, store: store, notices: notices, period: period);
   }
 
   @override
@@ -58,7 +65,14 @@ class ReportView extends StatelessWidget {
           icon: LucideIcons.sparkles,
           title: 'Weekly wrap',
           subtitle: 'How last week went, Monday to Sunday',
-          onTap: () => _open(context, WeeklyWrapView(store: store)),
+          onTap: () => _openWrap(context, WrapPeriod.week),
+        ),
+        const SizedBox(height: kBrickGap),
+        _ReportRow(
+          icon: LucideIcons.calendarDays,
+          title: 'Monthly wrap',
+          subtitle: 'How last month went, start to end',
+          onTap: () => _openWrap(context, WrapPeriod.month),
         ),
         const SizedBox(height: kBrickGap),
         _ReportRow(
@@ -155,12 +169,29 @@ class _ReportRow extends StatelessWidget {
   }
 }
 
-/// Last Monday to Sunday of MoMo, against the week before. It changes every
-/// Monday.
-class WeeklyWrapView extends StatelessWidget {
-  const WeeklyWrapView({super.key, required this.store});
+/// Opens last week's or last month's wrap and marks it read.
+void openWrap(
+  BuildContext context, {
+  required MoneyStore store,
+  required NoticeStore notices,
+  required WrapPeriod period,
+}) {
+  notices.markWrapRead(period, period.startBefore(DateTime.now()));
+  Navigator.push(
+    context,
+    MaterialPageRoute<void>(
+      builder: (_) => WrapView(store: store, period: period),
+    ),
+  );
+}
+
+/// Last week (Monday to Sunday) or last month of MoMo, against the one
+/// before. It changes when a new week or month starts.
+class WrapView extends StatelessWidget {
+  const WrapView({super.key, required this.store, required this.period});
 
   final MoneyStore store;
+  final WrapPeriod period;
 
   @override
   Widget build(BuildContext context) {
@@ -169,15 +200,7 @@ class WeeklyWrapView extends StatelessWidget {
         listenable: store,
         builder: (context, _) {
           final momo = store.transactions.where((t) => !t.isMokash);
-          final thisWeek = weekStart(DateTime.now());
-          final lastWeek = Statement.week(
-            momo,
-            DateTime(thisWeek.year, thisWeek.month, thisWeek.day - 7),
-          );
-          final weekBefore = Statement.week(
-            momo,
-            DateTime(thisWeek.year, thisWeek.month, thisWeek.day - 14),
-          );
+          final now = DateTime.now();
           return ListView(
             padding: EdgeInsets.fromLTRB(
               12,
@@ -187,12 +210,19 @@ class WeeklyWrapView extends StatelessWidget {
             ),
             children: [
               ScreenTitle(
-                title: 'Weekly wrap',
-                subtitle: 'Your MoMo, Monday to Sunday',
+                title:
+                    period == WrapPeriod.week ? 'Weekly wrap' : 'Monthly wrap',
+                subtitle: period == WrapPeriod.week
+                    ? 'Your MoMo, Monday to Sunday'
+                    : 'Your MoMo, the whole month',
                 onBack: () => Navigator.pop(context),
               ),
               const BrickJoint.below(),
-              _WeeklyWrap(week: lastWeek, weekBefore: weekBefore),
+              _Wrap(
+                period: period,
+                last: period.statementBefore(momo, now),
+                before: period.statementBefore(momo, now, back: 2),
+              ),
             ],
           );
         },
@@ -376,38 +406,43 @@ class _RangeReportState extends State<_RangeReport> {
   }
 }
 
-/// Last Monday-to-Sunday of MoMo in one brick: what went out, against the
-/// week before, where most of it went and the biggest payment. It changes
-/// every Monday.
-class _WeeklyWrap extends StatelessWidget {
-  const _WeeklyWrap({required this.week, required this.weekBefore});
+/// Last week or month of MoMo in one brick: what went out, against the one
+/// before, where most of it went and the biggest payment.
+class _Wrap extends StatelessWidget {
+  const _Wrap({
+    required this.period,
+    required this.last,
+    required this.before,
+  });
 
-  final Statement week;
-  final Statement weekBefore;
+  final WrapPeriod period;
+  final Statement last;
+  final Statement before;
 
   @override
   Widget build(BuildContext context) {
-    final out = week.items.where((t) => !t.isIncoming).toList();
+    final out = last.items.where((t) => !t.isIncoming).toList();
     final biggest =
         out.isEmpty ? null : out.reduce((a, b) => b.amount > a.amount ? b : a);
-    final top = week.debitsBy(kindOf).firstOrNull;
-    final previous = weekBefore.debit;
-    final change = previous > 0 ? (week.debit - previous) / previous : null;
+    final top = last.debitsBy(kindOf).firstOrNull;
+    final previous = before.debit;
+    final change = previous > 0 ? (last.debit - previous) / previous : null;
     return LedgerCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'WEEKLY WRAP · ${rangeLabel(week.start, week.lastDay)}'
+            '${period == WrapPeriod.week ? 'Weekly' : 'Monthly'} wrap · '
+                    '${rangeLabel(last.start, last.lastDay)}'
                 .toUpperCase(),
             style: kCapsLabel.copyWith(fontSize: 11, color: AppColors.inkSoft),
           ),
           const SizedBox(height: 10),
-          BigAmount(formatAmount(week.debit), size: 38),
+          BigAmount(formatAmount(last.debit), size: 38),
           const SizedBox(height: 4),
           Text(
             out.isEmpty
-                ? 'Nothing went out of MoMo last week.'
+                ? 'Nothing went out of MoMo last ${period.name}.'
                 : 'went out of MoMo in ${out.length} '
                     '${out.length == 1 ? 'transaction' : 'transactions'}',
             style: const TextStyle(
@@ -421,14 +456,14 @@ class _WeeklyWrap extends StatelessWidget {
               change <= 0 ? LucideIcons.trendingDown : LucideIcons.trendingUp,
               change <= 0 ? AppColors.income : AppColors.warning,
               '${(change.abs() * 100).round()}% '
-              '${change <= 0 ? 'less' : 'more'} than the week before',
+              '${change <= 0 ? 'less' : 'more'} than the ${period.name} before',
             ),
           if (top != null)
             _fact(
               LucideIcons.chartPie,
               AppColors.accent,
               'Most went to ${top.label}: '
-              '${(top.amount / week.debit * 100).round()}%',
+              '${(top.amount / last.debit * 100).round()}%',
             ),
           if (biggest != null)
             _fact(
@@ -438,11 +473,11 @@ class _WeeklyWrap extends StatelessWidget {
               '${counterpartyOf(biggest)}, '
               '${DateFormat('EEE d MMM').format(biggest.date)}',
             ),
-          if (week.credit > 0)
+          if (last.credit > 0)
             _fact(
               LucideIcons.arrowDownLeft,
               AppColors.income,
-              'Came in: ${formatAmount(week.credit)} RWF',
+              'Came in: ${formatAmount(last.credit)} RWF',
             ),
         ],
       ),

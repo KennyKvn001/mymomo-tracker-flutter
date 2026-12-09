@@ -57,6 +57,41 @@ class Statement {
   }
 }
 
+/// What a wrap looks back on: a full Monday-to-Sunday week or calendar month.
+enum WrapPeriod {
+  week,
+  month;
+
+  /// Where the period [back] periods before the one holding [now] starts;
+  /// 1 is the last full one.
+  DateTime startBefore(DateTime now, {int back = 1}) {
+    final monday = weekStart(now);
+    return switch (this) {
+      WrapPeriod.week =>
+        DateTime(monday.year, monday.month, monday.day - 7 * back),
+      WrapPeriod.month => DateTime(now.year, now.month - back),
+    };
+  }
+
+  /// [transactions] in the period [back] periods before the one holding
+  /// [now].
+  Statement statementBefore(
+    Iterable<Transaction> transactions,
+    DateTime now, {
+    int back = 1,
+  }) {
+    final start = startBefore(now, back: back);
+    return switch (this) {
+      WrapPeriod.week => Statement.week(transactions, start),
+      WrapPeriod.month => Statement(
+          transactions,
+          start: start,
+          end: DateTime(start.year, start.month + 1),
+        ),
+    };
+  }
+}
+
 double _sum(Iterable<Transaction> transactions) =>
     transactions.fold(0, (sum, t) => sum + t.amount);
 
