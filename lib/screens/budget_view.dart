@@ -10,48 +10,60 @@ import '../theme/app_theme.dart';
 import '../utils/format.dart';
 import '../widgets/ledger.dart';
 
-/// Above this share of the limit a bar turns amber, at 1 it turns red.
-const _warnShare = 0.75;
-
 /// This month's limit, what is left of it, and optional category limits.
 class BudgetView extends StatelessWidget {
-  const BudgetView({super.key, required this.store, required this.budget});
+  const BudgetView({
+    super.key,
+    required this.store,
+    required this.budget,
+    this.showBackButton = false,
+  });
 
   final MoneyStore store;
   final BudgetStore budget;
 
+  /// For callers that push this view instead of showing it as a tab.
+  final bool showBackButton;
+
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
+    final content = ListenableBuilder(
       listenable: Listenable.merge([store, budget]),
       builder: (context, _) {
         final now = DateTime.now();
         final summary = SpendingSummary.forMonth(store.transactions, now);
         return ListView(
           padding: EdgeInsets.fromLTRB(
-            20,
-            MediaQuery.paddingOf(context).top + 16,
-            20,
+            12,
+            MediaQuery.paddingOf(context).top + 8,
+            12,
             120,
           ),
           children: [
-            ScreenTitle(title: 'Budget', subtitle: monthLabel(now)),
-            const SizedBox(height: 22),
+            ScreenTitle(
+              title: 'Budget',
+              subtitle: monthLabel(now),
+              onBack: showBackButton ? () => Navigator.pop(context) : null,
+            ),
+            // The header joins whichever brick comes first below it.
+            const BrickJoint.below(),
             if (store.snapshot == null && store.hasError) ...[
               const NoticeCard(
                 title: 'No SMS access',
                 message: 'Spending stays at zero until Home can read your '
                     'MoMo messages.',
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: kBrickGap),
             ],
             ..._monthly(context, summary, now),
-            const SizedBox(height: 28),
-            const SectionTitle(
-              'Category limits',
-              subtitle: 'Optional. Tap one to set it.',
+            const LedgerCard(
+              padding: EdgeInsets.fromLTRB(20, 14, 20, 14),
+              child: SectionTitle(
+                'Category limits',
+                subtitle: 'Optional. Tap one to set it.',
+              ),
             ),
-            const SizedBox(height: 10),
+            const BrickJoint.below(),
             _CategoryLimits(
               summary: summary,
               budget: budget,
@@ -66,6 +78,7 @@ class BudgetView extends StatelessWidget {
         );
       },
     );
+    return showBackButton ? BackdropPage(child: content) : content;
   }
 
   List<Widget> _monthly(
@@ -79,13 +92,16 @@ class BudgetView extends StatelessWidget {
           onSave: budget.setMonthlyLimit,
         );
 
-    if (limit == null) return [_NoBudgetCard(onSet: edit)];
+    if (limit == null) {
+      return [_NoBudgetCard(onSet: edit), const SizedBox(height: kBrickGap)];
+    }
 
     final status = BudgetStatus(limit: limit, spent: summary.total, today: now);
     return [
       _Health(status: status, onEdit: edit),
-      const SizedBox(height: 16),
+      const BrickJoint.below(),
       _Tip(text: _tip(status)),
+      const SizedBox(height: kBrickGap),
     ];
   }
 }
@@ -107,7 +123,7 @@ String _tip(BudgetStatus status) {
 
 Color _usedColor(double usedShare) {
   if (usedShare >= 1) return AppColors.danger;
-  if (usedShare >= _warnShare) return AppColors.warning;
+  if (usedShare >= kBudgetWarnShare) return AppColors.warning;
   return AppColors.income;
 }
 
@@ -118,6 +134,7 @@ Future<void> _editLimit(
   required Future<void> Function(double?) onSave,
 }) {
   return showModalBottomSheet<void>(
+    useRootNavigator: true,
     context: context,
     isScrollControlled: true,
     builder: (_) =>
@@ -133,7 +150,6 @@ class _NoBudgetCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return LedgerCard(
-      padding: const EdgeInsets.all(20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -178,6 +194,13 @@ class _Health extends StatelessWidget {
     final barColor = left > 0.5
         ? AppColors.income
         : (left > 0.2 ? AppColors.warning : AppColors.danger);
+    return LedgerCard(
+      padding: const EdgeInsets.fromLTRB(20, 18, 8, 6),
+      child: _content(left, barColor),
+    );
+  }
+
+  Widget _content(double left, Color barColor) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -194,8 +217,11 @@ class _Health extends StatelessWidget {
           formatAmount(status.remaining.abs()),
           color: status.isOver ? AppColors.danger : AppColors.ink,
         ),
-        const SizedBox(height: 12),
-        ProgressLine(value: left, color: barColor, height: 8),
+        const SizedBox(height: 14),
+        Padding(
+          padding: const EdgeInsets.only(right: 12),
+          child: ProgressLine(value: left, color: barColor, height: 22),
+        ),
         const SizedBox(height: 4),
         Row(
           children: [
@@ -232,16 +258,11 @@ class _Tip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return LedgerCard(
-      color: AppColors.accentTint,
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      padding: const EdgeInsets.fromLTRB(16, 16, 20, 16),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Padding(
-            padding: EdgeInsets.only(top: 1),
-            child: Icon(LucideIcons.lightbulb, size: 18, color: AppColors.ink),
-          ),
-          const SizedBox(width: 10),
+          const CircleIcon(LucideIcons.lightbulb, size: 40, filled: true),
+          const SizedBox(width: 14),
           Expanded(
             child: Text(
               text,
@@ -273,26 +294,23 @@ class _CategoryLimits extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     const categories = ExpenseCategory.spending;
-    return Material(
-      color: AppColors.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: AppRadius.card,
-        side: BorderSide(color: AppColors.line),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        children: [
-          for (var i = 0; i < categories.length; i++) ...[
-            if (i > 0) const Divider(height: 1, indent: 14, endIndent: 14),
-            _CategoryLimitRow(
+    return Column(
+      children: [
+        for (var i = 0; i < categories.length; i++) ...[
+          if (i > 0) const SizedBox(height: kBrickGap),
+          Material(
+            color: AppColors.surface,
+            shape: const RoundedRectangleBorder(borderRadius: AppRadius.card),
+            clipBehavior: Clip.antiAlias,
+            child: _CategoryLimitRow(
               category: categories[i],
               spent: summary.spentOn(categories[i]),
               limit: budget.limitFor(categories[i]),
               onTap: () => onEdit(categories[i]),
             ),
-          ],
+          ),
         ],
-      ),
+      ],
     );
   }
 }
@@ -323,12 +341,12 @@ class _CategoryLimitRow extends StatelessWidget {
           onTap();
         },
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+          padding: const EdgeInsets.fromLTRB(16, 14, 20, 16),
           child: Column(
             children: [
               Row(
                 children: [
-                  CircleIcon(categoryIcon(category), size: 36),
+                  CircleIcon(categoryIcon(category), size: 38),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -360,22 +378,27 @@ class _CategoryLimitRow extends StatelessWidget {
                   ),
                   const SizedBox(width: 10),
                   if (cap == null)
-                    const Icon(LucideIcons.plus, size: 18, color: AppColors.ink)
+                    const Icon(
+                      LucideIcons.chevronRight,
+                      size: 18,
+                      color: AppColors.inkSoft,
+                    )
                   else
                     Text(
                       '${(usedShare * 100).round()}%',
                       style: TextStyle(
                         fontSize: 14.5,
                         fontWeight: FontWeight.w800,
-                        color:
-                            usedShare >= 1 ? AppColors.danger : AppColors.ink,
+                        color: usedShare >= 1
+                            ? AppColors.danger
+                            : AppColors.accent,
                         fontFeatures: kTabularFigures,
                       ),
                     ),
                 ],
               ),
               if (cap != null) ...[
-                const SizedBox(height: 10),
+                const SizedBox(height: 12),
                 ProgressLine(value: usedShare, color: _usedColor(usedShare)),
               ],
             ],

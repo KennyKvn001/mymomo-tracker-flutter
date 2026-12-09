@@ -1,26 +1,30 @@
 package com.example.momoapp
 
-import android.database.Cursor
+import android.content.Intent
 import android.net.Uri
-import android.provider.Telephony
+import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.util.Log
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
-    private val CHANNEL = "com.example.momoapp/sms"
+    private val PAY_CHANNEL = "com.example.momoapp/pay"
     private val TAG = "SMSReader"
+    private val PICK_CONTACT_REQUEST = 4242
+
+    // Only USSD shapes like *182*1*1*0788123456*1000# may be dialled.
+    private val USSD_CODE = Regex("^\\*[0-9*]+#$")
+
+    private var pendingContactPick: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MomoSms.CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
                 "getSmsMessages" -> {
                     try {
-                        val messages = readSMS()
-                        Log.d(TAG, "Found ${messages.size} messages")
-                        result.success(messages)
+                        result.success(MomoSms.readInbox(this))
                     } catch (e: Exception) {
                         Log.e(TAG, "Error reading SMS", e)
                         result.error("SMS_READ_ERROR", e.message, null)
@@ -29,54 +33,66 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, PAY_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "pickContact" -> pickContact(result)
+                "dialUssd" -> dialUssd(call.argument<String>("code"), result)
+                else -> result.notImplemented()
+            }
+        }
     }
 
-    private fun readSMS(): List<Map<String, Any>> {
-        val messages = mutableListOf<Map<String, Any>>()
-        
-        try {
-            // Get all messages without filter
-            val cursor: Cursor? = contentResolver.query(
-                Uri.parse("content://sms/inbox"),
-                arrayOf("body", "date", "address"),
-                null, 
-                null,
-                "date DESC"
-            )
-
-            cursor?.use {
-                Log.d(TAG, "Total SMS messages in inbox: ${it.count}")
-                
-                while (it.moveToNext()) {
-                    val body = it.getString(0)
-                    val date = it.getLong(1)
-                    val address = it.getString(2)
-                    
-                    // Only the sender is checked here. SmsService decides
-                    // which bodies are transactions, so that rule lives in
-                    // one place. Payments made in the MoMo app come from
-                    // "MoMoApp"; MoKash notices come from "Mokash"/"MoKash".
-                    val senderOk = address != null && (
-                        address.equals("M-Money", ignoreCase = true) ||
-                        address.equals("MoMoApp", ignoreCase = true) ||
-                        address.contains("mokash", ignoreCase = true)
-                    )
-
-                    if (senderOk && body != null) {
-                        messages.add(mapOf(
-                            "body" to body,
-                            "date" to date,
-                            "address" to address
-                        ))
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error reading SMS", e)
-            throw e
+    // The system picker grants read access to the picked row only, so the
+    // app needs no READ_CONTACTS permission.
+    private fun pickContact(result: MethodChannel.Result) {
+        if (pendingContactPick != null) {
+            result.error("BUSY", "The contact picker is already open", null)
+            return
         }
+        pendingContactPick = result
+        startActivityForResult(
+            Intent(Intent.ACTION_PICK, Phone.CONTENT_URI),
+            PICK_CONTACT_REQUEST
+        )
+    }
 
-        Log.d(TAG, "Found ${messages.size} M-Money transactions")
-        return messages
+    @Deprecated("Flutter's FlutterActivity still routes results here")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != PICK_CONTACT_REQUEST) return
+        val result = pendingContactPick ?: return
+        pendingContactPick = null
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) {
+            result.success(null)
+            return
+        }
+        contentResolver.query(
+            uri,
+            arrayOf(Phone.DISPLAY_NAME, Phone.NUMBER),
+            null,
+            null,
+            null
+        )?.use {
+            if (it.moveToFirst()) {
+                result.success(mapOf("name" to it.getString(0), "phone" to it.getString(1)))
+                return
+            }
+        }
+        result.success(null)
+    }
+
+    private fun dialUssd(code: String?, result: MethodChannel.Result) {
+        if (code == null || !USSD_CODE.matches(code)) {
+            result.error("BAD_CODE", "Not a USSD code", null)
+            return
+        }
+        try {
+            // "#" must be encoded, or the dialler drops everything after it.
+            startActivity(Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(code))))
+            result.success(null)
+        } catch (e: SecurityException) {
+            result.error("NO_CALL_PERMISSION", e.message, null)
+        }
     }
 }

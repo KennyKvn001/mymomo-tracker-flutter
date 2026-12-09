@@ -12,6 +12,16 @@ import '../widgets/ledger.dart';
 
 const _accounts = ['MoMo', 'MoKash'];
 
+/// The three summary tiles, which double as list filters.
+enum _Flow {
+  income,
+  expense,
+  payment;
+
+  static _Flow of(Transaction t) =>
+      t.isIncoming ? income : (t.isPayment ? payment : expense);
+}
+
 /// Every MoMo and MoKash message, searchable and filterable by date.
 class Transactions extends StatefulWidget {
   const Transactions({super.key, required this.store});
@@ -29,11 +39,21 @@ class _TransactionsState extends State<Transactions>
       TabController(length: _accounts.length, vsync: this)
         ..addListener(_onTabChanged);
   DateTimeRange? _selectedDateRange;
+  _Flow? _flow;
 
   bool get _isMokash => _tabController.index == 1;
 
   void _onTabChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {
+      // MoKash has no Payments tile to switch the filter back off.
+      if (_isMokash && _flow == _Flow.payment) _flow = null;
+    });
+  }
+
+  /// Tapping the selected tile again, or the All tile (null), shows all.
+  void _toggleFlow(_Flow? flow) {
+    setState(() => _flow = _flow == flow ? null : flow);
   }
 
   @override
@@ -77,12 +97,15 @@ class _TransactionsState extends State<Transactions>
     setState(() {
       _searchController.clear();
       _selectedDateRange = null;
+      _flow = null;
     });
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      // The shell paints the grain backdrop behind every tab.
+      backgroundColor: Colors.transparent,
       body: SafeArea(
         bottom: false,
         child: ListenableBuilder(
@@ -90,7 +113,11 @@ class _TransactionsState extends State<Transactions>
           builder: (context, _) {
             final store = widget.store;
             final all = store.transactions;
-            final shown = _filtered(all);
+            final searched = _filtered(all);
+            final flow = _flow;
+            final shown = flow == null
+                ? searched
+                : searched.where((t) => _Flow.of(t) == flow).toList();
             final range = _selectedDateRange;
             return RefreshIndicator(
               onRefresh: store.load,
@@ -100,65 +127,73 @@ class _TransactionsState extends State<Transactions>
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
-                    child: ScreenTitle(
-                      title: 'Transactions',
-                      subtitle: '${all.length} total · ${shown.length} shown',
-                      onBack: () => Navigator.pop(context),
-                      trailing: [
-                        RoundIconButton(
-                          icon: LucideIcons.calendarDays,
-                          label: 'Filter by date',
-                          highlighted: range != null,
-                          onTap: _selectDateRange,
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        ScreenTitle(
+                          title: 'Transactions',
+                          subtitle:
+                              '${all.length} total · ${shown.length} shown',
+                          trailing: [
+                            RoundIconButton(
+                              icon: LucideIcons.calendarDays,
+                              label: 'Filter by date',
+                              highlighted: range != null,
+                              onTap: _selectDateRange,
+                            ),
+                          ],
                         ),
+                        const BrickJoint.below(),
+                        LedgerCard(
+                          padding: const EdgeInsets.all(12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              _AccountTabs(
+                                controller: _tabController,
+                                counts: [
+                                  shown.where((t) => !t.isMokash).length,
+                                  shown.where((t) => t.isMokash).length,
+                                ],
+                              ),
+                              const SizedBox(height: 12),
+                              _SearchField(
+                                controller: _searchController,
+                                onChanged: () => setState(() {}),
+                              ),
+                              if (range != null) ...[
+                                const SizedBox(height: 10),
+                                ChipButton(
+                                  label:
+                                      '${DateFormat('MMM d').format(range.start)} — '
+                                      '${DateFormat('MMM d, y').format(range.end)}',
+                                  icon: LucideIcons.calendar,
+                                  trailingIcon: LucideIcons.x,
+                                  active: true,
+                                  onTap: () =>
+                                      setState(() => _selectedDateRange = null),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        if (store.snapshot != null) ...[
+                          const SizedBox(height: kBrickGap),
+                          // Totals ignore the flow filter, so every tile keeps
+                          // its amount while one of them filters the list.
+                          _Summary(
+                            transactions:
+                                searched.where((t) => t.isMokash == _isMokash),
+                            isMokash: _isMokash,
+                            selected: flow,
+                            onSelect: _toggleFlow,
+                          ),
+                        ],
+                        const SizedBox(height: kBrickGap),
                       ],
                     ),
                   ),
-                  const SizedBox(height: 14),
-                  _AccountTabs(
-                    controller: _tabController,
-                    counts: [
-                      shown.where((t) => !t.isMokash).length,
-                      shown.where((t) => t.isMokash).length,
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 20),
-                    child: _SearchField(
-                      controller: _searchController,
-                      onChanged: () => setState(() {}),
-                    ),
-                  ),
-                  if (range != null)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: ChipButton(
-                          label: '${DateFormat('MMM d').format(range.start)} — '
-                              '${DateFormat('MMM d, y').format(range.end)}',
-                          icon: LucideIcons.calendar,
-                          trailingIcon: LucideIcons.x,
-                          active: true,
-                          onTap: () =>
-                              setState(() => _selectedDateRange = null),
-                        ),
-                      ),
-                    ),
-                  if (store.snapshot != null) ...[
-                    const SizedBox(height: 14),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 20),
-                      child: _Summary(
-                        transactions:
-                            shown.where((t) => t.isMokash == _isMokash),
-                        isMokash: _isMokash,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 12),
                   Expanded(
                     child: TabBarView(
                       controller: _tabController,
@@ -177,6 +212,7 @@ class _TransactionsState extends State<Transactions>
     );
   }
 
+  /// One account's scrolling list of days; the filters above stay put.
   Widget _list(
     MoneyStore store,
     List<Transaction> shown, {
@@ -198,28 +234,31 @@ class _TransactionsState extends State<Transactions>
       if (items.isEmpty) {
         body = _EmptyState(
           account: _accounts[isMokash ? 1 : 0],
-          hasFilters:
-              _searchController.text.isNotEmpty || _selectedDateRange != null,
+          hasFilters: _searchController.text.isNotEmpty ||
+              _selectedDateRange != null ||
+              _flow != null,
           onClear: _clearFilters,
         );
       } else {
         return ListView(
-          padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 120),
           physics: const AlwaysScrollableScrollPhysics(),
           children: [
-            for (final group in groupByDay(items))
+            for (final (i, group) in groupByDay(items).indexed) ...[
+              if (i > 0) const SizedBox(height: kBrickGap),
               DayGroup(
                 day: group.$1,
                 transactions: group.$2,
                 onTap: _openDetail,
               ),
+            ],
           ],
         );
       }
     }
     // Scrollable so pull-to-refresh also works on the empty and error states.
     return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 120),
       physics: const AlwaysScrollableScrollPhysics(),
       children: [body],
     );
@@ -227,6 +266,7 @@ class _TransactionsState extends State<Transactions>
 
   void _openDetail(Transaction tx) {
     showModalBottomSheet<void>(
+      useRootNavigator: true,
       context: context,
       isScrollControlled: true,
       builder: (_) => _DetailSheet(transaction: tx),
@@ -242,53 +282,35 @@ class _AccountTabs extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return TabBar(
-      controller: controller,
-      isScrollable: true,
-      tabAlignment: TabAlignment.start,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      labelPadding: const EdgeInsets.symmetric(horizontal: 8),
-      dividerColor: Colors.transparent,
-      splashFactory: NoSplash.splashFactory,
-      overlayColor: WidgetStateProperty.all(Colors.transparent),
-      indicatorSize: TabBarIndicatorSize.label,
-      indicator: const UnderlineTabIndicator(
-        borderSide: BorderSide(color: AppColors.ink, width: 2.5),
-        borderRadius: AppRadius.pill,
-      ),
-      labelColor: AppColors.ink,
-      unselectedLabelColor: AppColors.inkFaint,
-      labelStyle: const TextStyle(
-        fontFamily: AppFonts.body,
-        fontSize: 17,
-        fontWeight: FontWeight.w800,
-      ),
-      unselectedLabelStyle: const TextStyle(
-        fontFamily: AppFonts.body,
-        fontSize: 17,
-        fontWeight: FontWeight.w800,
-      ),
-      tabs: [
-        for (var i = 0; i < _accounts.length; i++)
-          Tab(
-            height: 40,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(_accounts[i]),
-                const SizedBox(width: 6),
-                Text(
-                  '${counts[i]}',
-                  style: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    fontFeatures: kTabularFigures,
-                  ),
-                ),
-              ],
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: kSegmentTrack,
+      child: TabBar(
+        controller: controller,
+        isScrollable: true,
+        tabAlignment: TabAlignment.start,
+        padding: EdgeInsets.zero,
+        labelPadding: const EdgeInsets.symmetric(horizontal: 16),
+        dividerHeight: 0,
+        splashFactory: NoSplash.splashFactory,
+        overlayColor: WidgetStateProperty.all(Colors.transparent),
+        indicatorSize: TabBarIndicatorSize.tab,
+        indicator: const BoxDecoration(
+          color: AppColors.accent,
+          borderRadius: AppRadius.pill,
+        ),
+        labelColor: AppColors.paper,
+        unselectedLabelColor: AppColors.inkSoft,
+        labelStyle: kCapsLabel,
+        unselectedLabelStyle: kCapsLabel,
+        tabs: [
+          for (var i = 0; i < _accounts.length; i++)
+            Tab(
+              height: 36,
+              text: '${_accounts[i].toUpperCase()}  ${counts[i]}',
             ),
-          ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -303,7 +325,7 @@ class _SearchField extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       decoration: BoxDecoration(
-        color: AppColors.surface,
+        color: AppColors.paper,
         borderRadius: AppRadius.field,
         border: Border.all(color: AppColors.line),
       ),
@@ -349,43 +371,63 @@ class _SearchField extends StatelessWidget {
 }
 
 class _Summary extends StatelessWidget {
-  const _Summary({required this.transactions, required this.isMokash});
+  const _Summary({
+    required this.transactions,
+    required this.isMokash,
+    required this.selected,
+    required this.onSelect,
+  });
 
   final Iterable<Transaction> transactions;
   final bool isMokash;
 
+  /// The active flow filter; null means All.
+  final _Flow? selected;
+  final ValueChanged<_Flow?> onSelect;
+
   @override
   Widget build(BuildContext context) {
-    var income = 0.0;
-    var expenses = 0.0;
-    var payments = 0.0;
+    final totals = {for (final flow in _Flow.values) flow: 0.0};
     for (final t in transactions) {
-      if (t.isIncoming) {
-        income += t.amount;
-      } else if (t.isPayment) {
-        payments += t.amount;
-      } else {
-        expenses += t.amount;
-      }
+      totals.update(_Flow.of(t), (sum) => sum + t.amount);
     }
+    StatTile tile(_Flow flow, String label, {Color? valueColor}) => StatTile(
+          label: label,
+          value: formatAmount(totals[flow] ?? 0),
+          valueColor: valueColor ?? AppColors.ink,
+          selected: selected == flow,
+          onTap: () => onSelect(flow),
+        );
     final tiles = [
       StatTile(
-        label: isMokash ? 'Deposits' : 'Income',
-        value: formatAmount(income),
-        valueColor: AppColors.income,
+        label: 'All',
+        value: '${transactions.length}',
+        selected: selected == null,
+        onTap: () => onSelect(null),
       ),
-      StatTile(
-        label: isMokash ? 'Withdrawals' : 'Expenses',
-        value: formatAmount(expenses),
-      ),
+      tile(_Flow.income, isMokash ? 'Deposits' : 'Income',
+          valueColor: AppColors.income),
+      tile(_Flow.expense, isMokash ? 'Withdrawals' : 'Expenses'),
       // MoKash never makes merchant payments.
-      if (!isMokash) StatTile(label: 'Payments', value: formatAmount(payments)),
+      if (!isMokash) tile(_Flow.payment, 'Payments'),
     ];
-    return Row(
+    // Four amounts in one row would shrink unreadably, so MoMo gets a 2x2.
+    final columns = tiles.length == 4 ? 2 : tiles.length;
+    return Column(
       children: [
-        for (var i = 0; i < tiles.length; i++) ...[
-          if (i > 0) const SizedBox(width: 10),
-          Expanded(child: tiles[i]),
+        for (var row = 0; row < tiles.length; row += columns) ...[
+          if (row > 0) const SizedBox(height: kBrickGap),
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (var i = row; i < row + columns; i++) ...[
+                  if (i > row) const BrickJoint.beside(),
+                  Expanded(child: tiles[i]),
+                ],
+              ],
+            ),
+          ),
         ],
       ],
     );
@@ -400,21 +442,15 @@ class _ErrorState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        NoticeCard(
-          title: "Couldn't load transactions",
-          message: blocked
-              ? 'SMS access is turned off for this app.'
-              : 'The MoMo messages could not be read.',
-        ),
-        const SizedBox(height: 14),
-        PrimaryButton(
-          label: blocked ? 'Open settings' : 'Try again',
-          onPressed: onRetry,
-        ),
-      ],
+    return NoticeCard(
+      title: "Couldn't load transactions",
+      message: blocked
+          ? 'SMS access is turned off for this app.'
+          : 'The MoMo messages could not be read.',
+      action: PrimaryButton(
+        label: blocked ? 'Open settings' : 'Try again',
+        onPressed: onRetry,
+      ),
     );
   }
 }
@@ -432,20 +468,14 @@ class _EmptyState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        NoticeCard(
-          title: hasFilters ? 'Nothing matches' : 'No $account activity yet',
-          message: hasFilters
-              ? 'Try clearing the search or date range.'
-              : 'New transactions from this account will appear here.',
-        ),
-        if (hasFilters) ...[
-          const SizedBox(height: 14),
-          PrimaryButton(label: 'Clear filters', onPressed: onClear),
-        ],
-      ],
+    return NoticeCard(
+      title: hasFilters ? 'Nothing matches' : 'No $account activity yet',
+      message: hasFilters
+          ? 'Try clearing the search or date range.'
+          : 'New transactions from this account will appear here.',
+      action: hasFilters
+          ? PrimaryButton(label: 'Clear filters', onPressed: onClear)
+          : null,
     );
   }
 }

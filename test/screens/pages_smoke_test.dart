@@ -1,18 +1,44 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shadcn_ui/shadcn_ui.dart' show LucideIcons;
 import 'package:momoapp/models/transaction.dart';
-import 'package:momoapp/screens/analytics_view.dart';
 import 'package:momoapp/screens/budget_view.dart';
-import 'package:momoapp/screens/expenses_view.dart';
 import 'package:momoapp/screens/home_view.dart';
+import 'package:momoapp/screens/report_view.dart';
 import 'package:momoapp/screens/transactions.dart';
 import 'package:momoapp/services/budget_store.dart';
+import 'package:momoapp/services/payment_service.dart';
 import 'package:momoapp/services/money_store.dart';
 import 'package:momoapp/services/sms_service.dart';
 import 'package:momoapp/theme/app_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
+
+/// Records MoKash dials instead of dialling.
+class _FakePayments extends PaymentService {
+  final menus = <String>[];
+  final saved = <int>[];
+  final withdrawn = <int>[];
+
+  @override
+  Future<bool> openMenu(String menuCode) async {
+    menus.add(menuCode);
+    return true;
+  }
+
+  @override
+  Future<bool> saveToMokash(int amount) async {
+    saved.add(amount);
+    return true;
+  }
+
+  @override
+  Future<bool> withdrawFromMokash(int amount) async {
+    withdrawn.add(amount);
+    return true;
+  }
+}
 
 /// Stands in for the SMS inbox. Data is synthetic and dated relative to now,
 /// so "this month" always has activity.
@@ -116,40 +142,132 @@ void main() {
     group('at text scale $scale', () {
       testWidgets('Home lays out with a huge balance and long descriptions',
           (tester) async {
+        var openedTransactions = false;
         await _pumpPage(
           tester,
-          HomeView(store: money, onOpenInsights: () {}),
+          HomeView(
+            store: money,
+            budget: budget,
+            onOpenTransactions: () => openedTransactions = true,
+          ),
           textScale: scale,
         );
+        expect(find.text('My wallet'), findsOneWidget);
         expect(find.text('Recent'), findsOneWidget);
-        expect(find.text('MoMo balance'), findsOneWidget);
+        final mokashRow = find.textContaining('transferred to your Mokash');
+        expect(mokashRow, findsNothing);
 
-        await tester.tap(find.text('MoKash'));
+        // Swiping to the MoKash card switches the recent list to MoKash.
+        await tester.fling(find.text('MoMo'), const Offset(-400, 0), 1000);
         await tester.pumpAndSettle();
-        expect(find.text('MoKash balance'), findsOneWidget);
+        expect(mokashRow, findsOneWidget);
 
         await tester.tap(find.text('See all'));
-        await tester.pumpAndSettle();
-        expect(find.text('Search description or reference…'), findsOneWidget);
+        expect(openedTransactions, isTrue);
       });
 
-      testWidgets('Expenses lays out and filters by category', (tester) async {
-        await _pumpPage(tester, ExpensesView(store: money), textScale: scale);
-        expect(find.text('Where it went'), findsOneWidget);
+      testWidgets('Report opens the weekly wrap, insights and statement',
+          (tester) async {
+        await _pumpPage(tester, ReportView(store: money), textScale: scale);
+        expect(find.text('Report'), findsOneWidget);
 
-        final cashPower = find.text('Cash Power');
-        await tester.scrollUntilVisible(cashPower, 200);
-        await tester.ensureVisible(cashPower);
+        await tester.tap(find.bySemanticsLabel('Weekly wrap'));
         await tester.pumpAndSettle();
-        await tester.tap(cashPower);
+        expect(find.textContaining('WEEKLY WRAP'), findsOneWidget);
+        await tester.tap(find.byIcon(LucideIcons.arrowLeft));
         await tester.pumpAndSettle();
-        expect(find.text('Show all'), findsOneWidget);
 
-        await tester.drag(find.byType(ListView), const Offset(0, 3000));
+        await tester.tap(find.bySemanticsLabel('Insights'));
         await tester.pumpAndSettle();
-        await tester.tap(find.byTooltip('Previous month'));
+        // Every transaction is only in the PDF.
+        expect(find.text('DEBIT'), findsNothing);
+        await tester.scrollUntilVisible(find.text('In and out over time'), 200);
+        await tester.scrollUntilVisible(find.text('Who you paid most'), 200);
+        expect(
+          find.text('Bartholomew Fitzgerald-Nshimiyimana'),
+          findsOneWidget,
+        );
+        // The back arrow has scrolled away with the page.
+        Navigator.of(tester.element(find.text('Who you paid most'))).pop();
         await tester.pumpAndSettle();
-        expect(find.text('Show all'), findsNothing);
+
+        await tester.tap(find.bySemanticsLabel('Get statement'));
+        await tester.pumpAndSettle();
+        expect(find.text('SHARE PDF'), findsOneWidget);
+      });
+
+      testWidgets('Home cards move money with eKash and MoKash',
+          (tester) async {
+        final payments = _FakePayments();
+        await _pumpPage(
+          tester,
+          HomeView(
+            store: money,
+            budget: budget,
+            onOpenTransactions: () {},
+            payments: payments,
+          ),
+          textScale: scale,
+        );
+
+        await tester.tap(find.text('TO MOKASH'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), '5000');
+        await tester.pump();
+        await tester.tap(find.text('SAVE 5,000 RWF'));
+        await tester.pumpAndSettle();
+        expect(payments.saved, [5000]);
+
+        await tester.tap(find.text('WITHDRAW'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('BUY'));
+        await tester.pumpAndSettle();
+        expect(payments.menus, [kWithdrawMenuUssd, kBuyMenuUssd]);
+
+        await tester.tap(find.text('EKASH'));
+        await tester.pumpAndSettle();
+        expect(find.text('Send with eKash'), findsOneWidget);
+        Navigator.of(tester.element(find.text('Send with eKash'))).pop();
+        await tester.pumpAndSettle();
+
+        // The MoKash card has its own moves.
+        await tester.fling(find.text('MoMo'), const Offset(-400, 0), 1000);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('TO MOMO'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), '1200');
+        await tester.pump();
+        await tester.tap(find.text('WITHDRAW 1,200 RWF'));
+        await tester.pumpAndSettle();
+        expect(payments.withdrawn, [1200]);
+
+        await tester.tap(find.text('MOKASH OPTIONS'));
+        await tester.pumpAndSettle();
+        expect(payments.menus.last, kMokashMenuUssd);
+      });
+
+      testWidgets('Home bell lists budget warnings and money received',
+          (tester) async {
+        await budget.setMonthlyLimit(1000);
+        await _pumpPage(
+          tester,
+          HomeView(store: money, budget: budget, onOpenTransactions: () {}),
+          textScale: scale,
+        );
+
+        await tester.tap(find.bySemanticsLabel('Notifications'));
+        await tester.pumpAndSettle();
+
+        Finder inSheet(Finder finder) =>
+            find.descendant(of: find.byType(BottomSheet), matching: finder);
+        expect(inSheet(find.text('Monthly budget passed')), findsOneWidget);
+        expect(inSheet(find.text('MONEY RECEIVED')), findsOneWidget);
+        expect(
+          inSheet(find.textContaining('received 30,000 RWF')),
+          findsOneWidget,
+        );
+        // MoKash deposits are the user's own money moving, not money received.
+        expect(inSheet(find.textContaining('to your Mokash')), findsNothing);
       });
 
       testWidgets('Budget goes from empty to what is left after saving',
@@ -161,36 +279,16 @@ void main() {
         );
         expect(find.text('No budget yet'), findsOneWidget);
 
-        await tester.tap(find.text('Set budget'));
+        await tester.tap(find.text('SET BUDGET'));
         await tester.pumpAndSettle();
         await tester.enterText(find.byType(TextField), '50000');
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Save'));
+        await tester.tap(find.text('SAVE'));
         await tester.pumpAndSettle();
 
         expect(budget.monthlyLimit, 50000);
         expect(find.text('Over budget by'), findsOneWidget);
         expect(find.textContaining('Over by'), findsOneWidget);
-      });
-
-      testWidgets('Insights switches account and period', (tester) async {
-        await _pumpPage(tester, AnalyticsView(store: money), textScale: scale);
-        expect(find.text('Where money moved'), findsOneWidget);
-        await tester.scrollUntilVisible(find.text('Top expenses'), 200);
-
-        await tester.drag(find.byType(ListView), const Offset(0, 3000));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('MoKash'));
-        await tester.pumpAndSettle();
-        await tester.scrollUntilVisible(find.text('Top withdrawals'), 200);
-
-        await tester.drag(find.byType(ListView), const Offset(0, 3000));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('This month'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('All time'));
-        await tester.pumpAndSettle();
-        expect(find.text('All time'), findsOneWidget);
       });
 
       testWidgets('Transactions searches, opens details and clears filters',
@@ -208,10 +306,41 @@ void main() {
         await tester.tapAt(const Offset(20, 20));
         await tester.pumpAndSettle();
 
-        await tester.tap(find.textContaining('MoKash').first);
+        await tester.tap(find.textContaining('MOKASH').first);
         await tester.pumpAndSettle();
         expect(find.text('Nothing matches'), findsOneWidget);
-        await tester.tap(find.text('Clear filters'));
+        await tester.tap(find.text('CLEAR FILTERS'));
+        await tester.pumpAndSettle();
+        expect(find.text('6 total · 6 shown'), findsOneWidget);
+      });
+
+      testWidgets('Transactions summary tiles filter the list', (tester) async {
+        await _pumpPage(tester, Transactions(store: money), textScale: scale);
+
+        await tester.tap(find.text('Payments'));
+        await tester.pumpAndSettle();
+        expect(find.text('6 total · 3 shown'), findsOneWidget);
+
+        await tester.tap(find.text('Payments'));
+        await tester.pumpAndSettle();
+        expect(find.text('6 total · 6 shown'), findsOneWidget);
+
+        // The All tile clears whichever filter is on.
+        await tester.tap(find.text('Payments'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('All'));
+        await tester.pumpAndSettle();
+        expect(find.text('6 total · 6 shown'), findsOneWidget);
+
+        await tester.tap(find.text('Income'));
+        await tester.pumpAndSettle();
+        expect(find.text('6 total · 2 shown'), findsOneWidget);
+
+        // MoKash has no Payments tile, so that filter is dropped there.
+        await tester.tap(find.text('Income'));
+        await tester.tap(find.text('Payments'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.textContaining('MOKASH').first);
         await tester.pumpAndSettle();
         expect(find.text('6 total · 6 shown'), findsOneWidget);
       });

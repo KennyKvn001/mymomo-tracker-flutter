@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../models/transaction.dart';
@@ -48,8 +47,7 @@ class SmsService {
     }
 
     try {
-      final List<dynamic> messages =
-          await _platform.invokeMethod('getSmsMessages');
+      final messages = await inboxMessages();
       developer.log('Received ${messages.length} messages');
       return snapshotFrom(messages);
     } catch (e) {
@@ -58,9 +56,18 @@ class SmsService {
     }
   }
 
+  /// Raw MoMo inbox rows. The caller must already hold SMS permission, as the
+  /// SMS listener does.
+  Future<List<dynamic>> inboxMessages() async =>
+      await _platform.invokeMethod<List<dynamic>>('getSmsMessages') ?? const [];
+
+  /// Tells the SMS listener its background work is done.
+  static Future<void> finishBackgroundWork() =>
+      _platform.invokeMethod<void>('done');
+
   /// Turns raw inbox rows (`address`, `body`, `date` in epoch ms) into the
-  /// categorized snapshot. Pure, so tests can feed it real SMS text.
-  @visibleForTesting
+  /// categorized snapshot. Pure, so the SMS listener and tests can feed it
+  /// SMS text directly.
   static MomoSnapshot snapshotFrom(List<dynamic> messages) {
     final accepted = messages.where((message) {
       if (message['body'] == null) return false;

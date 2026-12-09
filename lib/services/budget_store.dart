@@ -2,6 +2,13 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/expense_category.dart';
+import '../models/spending_summary.dart';
+
+/// From this share of a limit spending is "almost used"; at 1 it is passed.
+const kBudgetWarnShare = 0.75;
+
+/// A limit nearly or fully spent this month, e.g. ('Airtime limit', 0.9).
+typedef BudgetWarning = ({String name, double usedShare});
 
 /// Monthly spending limits, kept on the phone. The overall limit and each
 /// category limit are optional; a missing value means "no limit".
@@ -48,6 +55,23 @@ class BudgetStore extends ChangeNotifier {
     }
     notifyListeners();
     await _write(_categoryKey(category), limit);
+  }
+
+  /// Limits at or past [kBudgetWarnShare] in [summary]'s month, most used
+  /// first.
+  List<BudgetWarning> warningsFor(SpendingSummary summary) {
+    double share(double spent, double limit) => limit > 0 ? spent / limit : 0;
+    return [
+      if (_monthlyLimit case final limit?)
+        (name: 'Monthly budget', usedShare: share(summary.total, limit)),
+      for (final MapEntry(key: category, value: limit)
+          in _categoryLimits.entries)
+        (
+          name: '${category.label} limit',
+          usedShare: share(summary.spentOn(category), limit),
+        ),
+    ].where((warning) => warning.usedShare >= kBudgetWarnShare).toList()
+      ..sort((a, b) => b.usedShare.compareTo(a.usedShare));
   }
 
   Future<void> _write(String key, double? value) => value == null

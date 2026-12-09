@@ -1,4 +1,7 @@
-import 'package:flutter/foundation.dart' show listEquals;
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' show PointMode;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shadcn_ui/shadcn_ui.dart' show LucideIcons;
@@ -9,38 +12,249 @@ import '../theme/app_theme.dart';
 import '../utils/format.dart';
 import 'pressable.dart';
 
-/// Shared building blocks for the calm-ledger look: white cards with a
-/// hairline, one big number per screen, quiet text switches.
+/// Shared building blocks for the "brick" look: dark rounded blocks joined
+/// by small bridges over a grainy purple and blue backdrop, lavender for
+/// whatever is selected or primary, and uppercase labels on buttons.
 
 const String kHiddenAmount = '••••••';
 
+/// Space between neighbouring bricks; [BrickJoint] bridges span it.
+const kBrickGap = 8.0;
+
+/// A brick: the dark rounded block every screen is built from. Join
+/// neighbouring bricks with [BrickJoint].
 class LedgerCard extends StatelessWidget {
   const LedgerCard({
     super.key,
     required this.child,
-    this.padding = const EdgeInsets.all(16),
+    this.padding = const EdgeInsets.all(20),
     this.color = AppColors.surface,
+    this.borderColor,
   });
 
   final Widget child;
   final EdgeInsets padding;
   final Color color;
 
+  /// Outline, e.g. lavender for a selected brick. None by default.
+  final Color? borderColor;
+
   @override
   Widget build(BuildContext context) {
+    final outline = borderColor;
     return Container(
       padding: padding,
+      clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: color,
         borderRadius: AppRadius.card,
-        border: Border.all(color: AppColors.line),
+        border: outline == null ? null : Border.all(color: outline, width: 1.5),
       ),
       child: child,
     );
   }
 }
 
-/// Screen title with optional back button and trailing actions.
+/// The gap between two neighbouring bricks, with the bridges that join them.
+class BrickJoint extends StatelessWidget {
+  /// Between a brick and the one under it: one wide bridge, leaving a short
+  /// rounded slit at each side edge.
+  const BrickJoint.below({super.key})
+      : _between = Axis.vertical,
+        _pair = false;
+
+  /// Between a brick and the one under it: two narrow bridges near the side
+  /// edges.
+  const BrickJoint.belowPair({super.key})
+      : _between = Axis.vertical,
+        _pair = true;
+
+  /// Between side-by-side bricks: one wide bridge, clear of the corners.
+  const BrickJoint.beside({super.key})
+      : _between = Axis.horizontal,
+        _pair = false;
+
+  final Axis _between;
+  final bool _pair;
+
+  @override
+  Widget build(BuildContext context) {
+    final painter = _JointPainter(_between, pair: _pair);
+    return _between == Axis.vertical
+        ? SizedBox(
+            height: kBrickGap,
+            width: double.infinity,
+            child: CustomPaint(painter: painter),
+          )
+        : SizedBox(width: kBrickGap, child: CustomPaint(painter: painter));
+  }
+}
+
+class _JointPainter extends CustomPainter {
+  const _JointPainter(this.between, {required this.pair});
+
+  final Axis between;
+  final bool pair;
+
+  /// How far the slits between stacked bricks reach in from the side edges.
+  static const _sideSlit = 40.0;
+
+  /// A pair of narrow bridges sits this far in from the side edges.
+  static const _pairInset = 34.0;
+  static const _narrowBridge = 14.0;
+
+  /// How far the notches between side-by-side bricks reach in from the top
+  /// and bottom: just past the rounded corners (radius 24), so short bricks
+  /// still get a solid bridge.
+  static const _cornerClearance = 24.0;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final stacked = between == Axis.vertical;
+    final length = stacked ? size.width : size.height;
+    final thickness = stacked ? size.height : size.width;
+    final inset = stacked ? _sideSlit : _cornerClearance;
+    final spans = pair
+        ? [
+            (_pairInset, _narrowBridge),
+            (length - _pairInset - _narrowBridge, _narrowBridge),
+          ]
+        : [(inset, length - 2 * inset)];
+    // Point at a distance along the gap and across it.
+    Offset at(double along, double across) =>
+        stacked ? Offset(along, across) : Offset(across, along);
+    final flare = thickness / 2;
+    // Reach half a pixel into each brick so no hairline seam shows.
+    const top = -0.5;
+    final bottom = thickness + 0.5;
+    final path = Path();
+    for (final (start, width) in spans) {
+      if (width <= 0) continue;
+      final end = start + width;
+      // A neck that flares into both bricks with concave curves.
+      void lineTo(Offset p) => path.lineTo(p.dx, p.dy);
+      void curveTo(Offset c, Offset p) =>
+          path.quadraticBezierTo(c.dx, c.dy, p.dx, p.dy);
+      final first = at(start - flare, top);
+      path.moveTo(first.dx, first.dy);
+      curveTo(at(start, top), at(start, flare));
+      curveTo(at(start, bottom), at(start - flare, bottom));
+      lineTo(at(end + flare, bottom));
+      curveTo(at(end, bottom), at(end, flare));
+      curveTo(at(end, top), at(end + flare, top));
+      path.close();
+    }
+    canvas.drawPath(path, Paint()..color = AppColors.surface);
+  }
+
+  @override
+  bool shouldRepaint(_JointPainter oldDelegate) =>
+      oldDelegate.between != between || oldDelegate.pair != pair;
+}
+
+/// Backdrop behind every screen: soft purple and blue glows on black with
+/// film grain. It shows in the gaps and margins around the bricks.
+class GrainBackdrop extends StatelessWidget {
+  const GrainBackdrop({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    // Static, so cache it: scrolling and swiping must not repaint the grain.
+    return RepaintBoundary(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          const ColoredBox(color: AppColors.paper),
+          _glow(const Alignment(-1.1, -1.05), 1.1, AppColors.fill, 0.75),
+          _glow(const Alignment(1.15, -0.6), 1.0, AppColors.blue, 0.7),
+          _glow(const Alignment(-0.2, -0.35), 0.7, AppColors.fill, 0.25),
+          _glow(const Alignment(1.2, 0.5), 0.9, AppColors.blue, 0.45),
+          _glow(const Alignment(-1.2, 1.1), 1.0, AppColors.fill, 0.5),
+          const CustomPaint(painter: _GrainPainter()),
+        ],
+      ),
+    );
+  }
+
+  static Widget _glow(
+    Alignment center,
+    double radius,
+    Color color,
+    double strength,
+  ) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: RadialGradient(
+          center: center,
+          radius: radius,
+          colors: [
+            color.withValues(alpha: strength),
+            color.withValues(alpha: 0),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Fixed-seed specks, light and dark. A fixed seed keeps the grain still
+/// between frames.
+class _GrainPainter extends CustomPainter {
+  const _GrainPainter();
+
+  static const _seed = 7;
+  static const _specksPerUnitArea = 1 / 7;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final random = math.Random(_seed);
+    final height = size.height;
+    // x,y pairs, so the length must be even.
+    final count = (size.width * height * _specksPerUnitArea) ~/ 2 * 2;
+    final light = Float32List(count);
+    final dark = Float32List(count);
+    for (var i = 0; i < count; i += 2) {
+      light[i] = random.nextDouble() * size.width;
+      light[i + 1] = random.nextDouble() * height;
+      dark[i] = random.nextDouble() * size.width;
+      dark[i + 1] = random.nextDouble() * height;
+    }
+    final paint = Paint()
+      ..strokeWidth = 1
+      ..strokeCap = StrokeCap.square;
+    canvas
+      ..drawRawPoints(
+        PointMode.points,
+        light,
+        paint..color = Colors.white.withValues(alpha: 0.07),
+      )
+      ..drawRawPoints(
+        PointMode.points,
+        dark,
+        paint..color = Colors.black.withValues(alpha: 0.18),
+      );
+  }
+
+  @override
+  bool shouldRepaint(_GrainPainter oldDelegate) => false;
+}
+
+/// Dark pill that holds segment buttons, e.g. the MoMo/MoKash switch.
+const kSegmentTrack = BoxDecoration(
+  color: AppColors.paper,
+  borderRadius: AppRadius.pill,
+  border: Border.fromBorderSide(BorderSide(color: AppColors.line)),
+);
+
+/// Uppercase label on segments, buttons and chips.
+const kCapsLabel = TextStyle(
+  fontFamily: AppFonts.body,
+  fontSize: 12,
+  fontWeight: FontWeight.w800,
+  letterSpacing: 0.8,
+);
+
+/// Header brick: screen title with optional back button and actions.
 class ScreenTitle extends StatelessWidget {
   const ScreenTitle({
     super.key,
@@ -59,6 +273,13 @@ class ScreenTitle extends StatelessWidget {
   Widget build(BuildContext context) {
     final back = onBack;
     final caption = subtitle;
+    return LedgerCard(
+      padding: const EdgeInsets.fromLTRB(20, 14, 14, 14),
+      child: _row(back, caption),
+    );
+  }
+
+  Widget _row(VoidCallback? back, String? caption) {
     return Row(
       children: [
         if (back != null) ...[
@@ -112,7 +333,7 @@ class SectionTitle extends StatelessWidget {
     final caption = subtitle;
     final end = trailing;
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.end,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Expanded(
           child: Column(
@@ -145,7 +366,7 @@ class SectionTitle extends StatelessWidget {
   }
 }
 
-/// "MoMo   MoKash" as plain words; the selected one is ink and underlined.
+/// MoMo / MoKash segmented switch; the selected segment is lavender.
 class AccountSwitch extends StatelessWidget {
   const AccountSwitch({
     super.key,
@@ -158,20 +379,49 @@ class AccountSwitch extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _word('MoMo', selected: !isMokash, value: false),
-        const SizedBox(width: 22),
-        _word('MoKash', selected: isMokash, value: true),
-      ],
+    return SegmentedChoice<bool>(
+      options: const [(false, 'MoMo'), (true, 'MoKash')],
+      selected: isMokash,
+      onChanged: onChanged,
+    );
+  }
+}
+
+/// Pill track of options; the selected one is lavender.
+class SegmentedChoice<T> extends StatelessWidget {
+  const SegmentedChoice({
+    super.key,
+    required this.options,
+    required this.selected,
+    required this.onChanged,
+  });
+
+  /// Each option's value and label.
+  final List<(T, String)> options;
+  final T selected;
+  final ValueChanged<T> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: kSegmentTrack,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final (value, label) in options)
+            _segment(label, value: value, selected: value == selected),
+        ],
+      ),
     );
   }
 
-  Widget _word(String label, {required bool selected, required bool value}) {
+  Widget _segment(String label, {required T value, required bool selected}) {
     return Semantics(
       button: true,
       selected: selected,
+      label: label,
+      excludeSemantics: true,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () {
@@ -179,34 +429,19 @@ class AccountSwitch extends StatelessWidget {
           HapticFeedback.selectionClick();
           onChanged(value);
         },
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 6),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              AnimatedDefaultTextStyle(
-                duration: const Duration(milliseconds: 180),
-                style: TextStyle(
-                  fontFamily: AppFonts.body,
-                  fontSize: 17,
-                  fontWeight: FontWeight.w800,
-                  color: selected ? AppColors.ink : AppColors.inkFaint,
-                ),
-                child: Text(label),
-              ),
-              const SizedBox(height: 4),
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 180),
-                curve: Curves.easeOut,
-                height: 2.5,
-                width: selected ? 22 : 0,
-                decoration: const BoxDecoration(
-                  color: AppColors.ink,
-                  borderRadius: AppRadius.pill,
-                ),
-              ),
-            ],
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOut,
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+          decoration: BoxDecoration(
+            color: selected ? AppColors.accent : Colors.transparent,
+            borderRadius: AppRadius.pill,
+          ),
+          child: Text(
+            label.toUpperCase(),
+            style: kCapsLabel.copyWith(
+              color: selected ? AppColors.paper : AppColors.inkSoft,
+            ),
           ),
         ),
       ),
@@ -220,11 +455,13 @@ class BigAmount extends StatelessWidget {
     this.text, {
     super.key,
     this.color = AppColors.ink,
+    this.unitColor = AppColors.inkSoft,
     this.size = 44,
   });
 
   final String text;
   final Color color;
+  final Color unitColor;
   final double size;
 
   @override
@@ -249,12 +486,12 @@ class BigAmount extends StatelessWidget {
           const SizedBox(width: 6),
           Padding(
             padding: EdgeInsets.only(bottom: size * 0.16),
-            child: const Text(
+            child: Text(
               'RWF',
               style: TextStyle(
                 fontSize: 15,
                 fontWeight: FontWeight.w700,
-                color: AppColors.inkSoft,
+                color: unitColor,
               ),
             ),
           ),
@@ -271,6 +508,8 @@ class StatTile extends StatelessWidget {
     required this.value,
     this.valueColor = AppColors.ink,
     this.caption,
+    this.onTap,
+    this.selected = false,
   });
 
   final String label;
@@ -278,11 +517,26 @@ class StatTile extends StatelessWidget {
   final Color valueColor;
   final String? caption;
 
+  /// Makes the tile a toggle, e.g. a filter. [selected] outlines it.
+  final VoidCallback? onTap;
+  final bool selected;
+
   @override
   Widget build(BuildContext context) {
+    final tap = onTap;
+    final card = _card();
+    if (tap == null) return card;
+    return Semantics(
+      selected: selected,
+      child: Pressable(onTap: tap, child: card),
+    );
+  }
+
+  Widget _card() {
     final note = caption;
     return LedgerCard(
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      borderColor: selected ? AppColors.accent : null,
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -296,14 +550,14 @@ class StatTile extends StatelessWidget {
               color: AppColors.inkSoft,
             ),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 12),
           FittedBox(
             fit: BoxFit.scaleDown,
             alignment: Alignment.centerLeft,
             child: Text(
               value,
               style: TextStyle(
-                fontSize: 19,
+                fontSize: 22,
                 fontWeight: FontWeight.w800,
                 color: valueColor,
                 letterSpacing: -0.3,
@@ -335,46 +589,39 @@ class RoundIconButton extends StatelessWidget {
     required this.label,
     required this.onTap,
     this.highlighted = false,
-    this.busy = false,
   });
 
   final IconData icon;
   final String label;
   final VoidCallback? onTap;
 
-  /// Ink fill with a yellow icon, for an active filter.
+  /// Lavender fill, for an active filter.
   final bool highlighted;
-  final bool busy;
 
   @override
   Widget build(BuildContext context) {
-    final iconColor = highlighted ? AppColors.accent : AppColors.ink;
+    final iconColor = highlighted ? AppColors.paper : AppColors.ink;
     return Pressable(
-      onTap: busy ? null : onTap,
+      onTap: onTap,
       semanticLabel: label,
       child: Container(
         width: 42,
         height: 42,
         decoration: BoxDecoration(
-          color: highlighted ? AppColors.ink : AppColors.surface,
+          color: highlighted ? AppColors.accent : AppColors.paper,
           shape: BoxShape.circle,
           border: Border.all(
-            color: highlighted ? AppColors.ink : AppColors.line,
+            color: highlighted ? AppColors.accent : AppColors.line,
           ),
         ),
         alignment: Alignment.center,
-        child: busy
-            ? const SizedBox.square(
-                dimension: 16,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : Icon(icon, size: 18, color: iconColor),
+        child: Icon(icon, size: 18, color: iconColor),
       ),
     );
   }
 }
 
-/// Ink button with yellow text: the accent's main home.
+/// Lavender button with an uppercase label: the main action on a screen.
 class PrimaryButton extends StatelessWidget {
   const PrimaryButton(
       {super.key, required this.label, required this.onPressed});
@@ -392,19 +639,15 @@ class PrimaryButton extends StatelessWidget {
         duration: const Duration(milliseconds: 150),
         opacity: enabled ? 1 : 0.35,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 13),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
           decoration: const BoxDecoration(
-            color: AppColors.ink,
-            borderRadius: AppRadius.pill,
+            color: AppColors.accent,
+            borderRadius: AppRadius.field,
           ),
           child: Text(
-            label,
+            label.toUpperCase(),
             textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w800,
-              color: AppColors.accent,
-            ),
+            style: kCapsLabel.copyWith(fontSize: 13, color: AppColors.paper),
           ),
         ),
       ),
@@ -431,18 +674,20 @@ class ChipButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = active ? AppColors.accent : AppColors.ink;
+    final color = active ? AppColors.paper : AppColors.ink;
     final lead = icon;
     final trail = trailingIcon;
     return Pressable(
       onTap: onTap,
       semanticLabel: label,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         decoration: BoxDecoration(
-          color: active ? AppColors.ink : AppColors.surface,
-          borderRadius: AppRadius.pill,
-          border: Border.all(color: active ? AppColors.ink : AppColors.line),
+          color: active ? AppColors.accent : Colors.transparent,
+          borderRadius: AppRadius.field,
+          border: Border.all(
+            color: active ? AppColors.accent : AppColors.inkFaint,
+          ),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -453,14 +698,10 @@ class ChipButton extends StatelessWidget {
             ],
             Flexible(
               child: Text(
-                label,
+                label.toUpperCase(),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
-                  color: color,
-                ),
+                style: kCapsLabel.copyWith(fontSize: 11.5, color: color),
               ),
             ),
             if (trail != null) ...[
@@ -474,13 +715,14 @@ class ChipButton extends StatelessWidget {
   }
 }
 
-/// Thin rounded progress bar. [value] runs from 0 to 1.
+/// Segmented progress bar: a row of ticks, the first [value] share of them
+/// lit. [value] runs from 0 to 1.
 class ProgressLine extends StatelessWidget {
   const ProgressLine({
     super.key,
     required this.value,
-    this.color = AppColors.ink,
-    this.height = 6,
+    this.color = AppColors.accent,
+    this.height = 10,
   });
 
   final double value;
@@ -492,25 +734,46 @@ class ProgressLine extends StatelessWidget {
     final fraction = value.isFinite ? value.clamp(0.0, 1.0) : 0.0;
     return Semantics(
       value: '${(fraction * 100).round()}%',
-      child: ClipRRect(
-        borderRadius: AppRadius.pill,
-        child: SizedBox(
-          height: height,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              const ColoredBox(color: AppColors.line),
-              FractionallySizedBox(
-                alignment: Alignment.centerLeft,
-                widthFactor: fraction,
-                child: ColoredBox(color: color),
-              ),
-            ],
-          ),
-        ),
+      child: SizedBox(
+        height: height,
+        width: double.infinity,
+        child: CustomPaint(painter: _TicksPainter(fraction, color)),
       ),
     );
   }
+}
+
+class _TicksPainter extends CustomPainter {
+  const _TicksPainter(this.fraction, this.color);
+
+  final double fraction;
+  final Color color;
+
+  static const _gap = 3.0;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // Taller bars get wider ticks so they keep the same rhythm.
+    final tick = size.height >= 16 ? 5.0 : 3.5;
+    final count = ((size.width + _gap) / (tick + _gap)).floor();
+    if (count <= 0) return;
+    // Spread the leftover so the ticks fill the width exactly.
+    final step = (size.width - tick) / math.max(1, count - 1);
+    final lit = (fraction * count).round();
+    final radius = Radius.circular(tick / 2);
+    final paint = Paint();
+    for (var i = 0; i < count; i++) {
+      paint.color = i < lit ? color : AppColors.line;
+      canvas.drawRRect(
+        RRect.fromLTRBR(i * step, 0, i * step + tick, size.height, radius),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_TicksPainter oldDelegate) =>
+      oldDelegate.fraction != fraction || oldDelegate.color != color;
 }
 
 class EmptyNote extends StatelessWidget {
@@ -562,7 +825,7 @@ class CircleIcon extends StatelessWidget {
   final IconData icon;
   final double size;
 
-  /// Ink circle with a yellow icon instead of a paper circle.
+  /// Lavender circle with a dark icon instead of a dark circle.
   final bool filled;
 
   @override
@@ -571,13 +834,13 @@ class CircleIcon extends StatelessWidget {
       width: size,
       height: size,
       decoration: BoxDecoration(
-        color: filled ? AppColors.ink : AppColors.paper,
+        color: filled ? AppColors.accent : AppColors.paper,
         shape: BoxShape.circle,
       ),
       child: Icon(
         icon,
         size: size * 0.45,
-        color: filled ? AppColors.accent : AppColors.ink,
+        color: filled ? AppColors.paper : AppColors.ink,
       ),
     );
   }
@@ -673,46 +936,33 @@ class DayGroup extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tap = onTap;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(left: 2, bottom: 8),
-            child: Text(
-              dayLabel(day),
-              style: const TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w800,
+    // The day label sits inside the brick so stacked days join up.
+    return Material(
+      color: AppColors.surface,
+      shape: const RoundedRectangleBorder(borderRadius: AppRadius.card),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(18, 14, 18, 2),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              dayLabel(day).toUpperCase(),
+              style: kCapsLabel.copyWith(
+                fontSize: 11,
                 color: AppColors.inkSoft,
               ),
             ),
-          ),
-          Material(
-            color: AppColors.surface,
-            shape: const RoundedRectangleBorder(
-              borderRadius: AppRadius.card,
-              side: BorderSide(color: AppColors.line),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              child: Column(
-                children: [
-                  for (var i = 0; i < transactions.length; i++) ...[
-                    if (i > 0) const Divider(height: 1),
-                    TransactionRow(
-                      transaction: transactions[i],
-                      hidden: hidden,
-                      onTap: tap == null ? null : () => tap(transactions[i]),
-                    ),
-                  ],
-                ],
+            for (var i = 0; i < transactions.length; i++) ...[
+              if (i > 0) const Divider(height: 1),
+              TransactionRow(
+                transaction: transactions[i],
+                hidden: hidden,
+                onTap: tap == null ? null : () => tap(transactions[i]),
               ),
-            ),
-          ),
-        ],
+            ],
+          ],
+        ),
       ),
     );
   }
@@ -720,13 +970,22 @@ class DayGroup extends StatelessWidget {
 
 /// A titled message in a card, for loading, empty and no-access states.
 class NoticeCard extends StatelessWidget {
-  const NoticeCard({super.key, required this.title, required this.message});
+  const NoticeCard({
+    super.key,
+    required this.title,
+    required this.message,
+    this.action,
+  });
 
   final String title;
   final String message;
 
+  /// A button shown under the message, inside the card.
+  final Widget? action;
+
   @override
   Widget build(BuildContext context) {
+    final button = action;
     return LedgerCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -749,88 +1008,101 @@ class NoticeCard extends StatelessWidget {
               height: 1.4,
             ),
           ),
+          if (button != null) ...[
+            const SizedBox(height: 16),
+            button,
+          ],
         ],
       ),
     );
   }
 }
 
-/// One rounded bar per day of the month; [today] (0-based) is yellow.
-class DayBars extends StatelessWidget {
-  const DayBars({
-    super.key,
-    required this.values,
-    required this.semanticLabel,
-    this.today,
-    this.height = 96,
-  });
+/// Outlined box around a text field on a dark brick or sheet.
+class FieldBox extends StatelessWidget {
+  const FieldBox({super.key, required this.child});
 
-  final List<double> values;
-  final String semanticLabel;
-  final int? today;
-  final double height;
+  final Widget child;
 
   @override
   Widget build(BuildContext context) {
-    return Semantics(
-      label: semanticLabel,
-      child: SizedBox(
-        height: height,
-        width: double.infinity,
-        child: CustomPaint(painter: _DayBarsPainter(values, today)),
+    return Container(
+      padding: const EdgeInsets.only(left: 14),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: AppRadius.field,
+        border: Border.all(color: AppColors.line),
+      ),
+      child: child,
+    );
+  }
+}
+
+/// Nine digits is up to 999,999,999 RWF, far above any MoMo limit.
+const kMaxAmountDigits = 9;
+
+/// Big whole-RWF amount box used by the money sheets.
+class AmountField extends StatelessWidget {
+  const AmountField({
+    super.key,
+    required this.controller,
+    this.autofocus = false,
+  });
+
+  final TextEditingController controller;
+  final bool autofocus;
+
+  static const _style = TextStyle(
+    fontSize: 30,
+    fontWeight: FontWeight.w800,
+    color: AppColors.ink,
+    letterSpacing: -0.6,
+    fontFeatures: kTabularFigures,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    return FieldBox(
+      child: TextField(
+        controller: controller,
+        autofocus: autofocus,
+        keyboardType: TextInputType.number,
+        // Digits only: the amount is put inside a dialled USSD code.
+        inputFormatters: [
+          FilteringTextInputFormatter.digitsOnly,
+          LengthLimitingTextInputFormatter(kMaxAmountDigits),
+        ],
+        style: _style,
+        decoration: InputDecoration(
+          border: InputBorder.none,
+          hintText: '0',
+          hintStyle: _style.copyWith(color: AppColors.inkFaint),
+          suffixText: 'RWF',
+          suffixStyle: const TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w700,
+            color: AppColors.inkSoft,
+          ),
+        ),
       ),
     );
   }
 }
 
-class _DayBarsPainter extends CustomPainter {
-  _DayBarsPainter(this.values, this.today);
+/// A screen pushed over the tabs, on the same grain backdrop.
+class BackdropPage extends StatelessWidget {
+  const BackdropPage({super.key, required this.child});
 
-  final List<double> values;
-  final int? today;
-
-  static const _gapRatio = 0.35;
-  static const _stub = 3.0;
+  final Widget child;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    if (values.isEmpty) return;
-    final peak = values.fold<double>(0, (a, b) => a > b ? a : b);
-    final slot = size.width / values.length;
-    final barWidth = slot * (1 - _gapRatio);
-    final radius = Radius.circular(barWidth / 2);
-    final ink = Paint()..color = AppColors.ink;
-    final stub = Paint()..color = AppColors.line;
-    final accent = Paint()..color = AppColors.accent;
-    final outline = Paint()
-      ..color = AppColors.ink
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.5;
-
-    for (var i = 0; i < values.length; i++) {
-      final isToday = i == today;
-      final value = values[i];
-      final barHeight = peak <= 0 || value <= 0
-          ? _stub
-          : (value / peak * size.height).clamp(_stub, size.height);
-      final left = i * slot + (slot - barWidth) / 2;
-      final rect = RRect.fromLTRBR(
-        left,
-        size.height - barHeight,
-        left + barWidth,
-        size.height,
-        radius,
-      );
-      if (isToday) {
-        canvas.drawRRect(rect, accent);
-        canvas.drawRRect(rect.deflate(0.75), outline);
-      } else {
-        canvas.drawRRect(rect, value > 0 ? ink : stub);
-      }
-    }
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppColors.paper,
+      body: Stack(
+        fit: StackFit.expand,
+        children: [const GrainBackdrop(), child],
+      ),
+    );
   }
-
-  @override
-  bool shouldRepaint(_DayBarsPainter old) =>
-      old.today != today || !listEquals(old.values, values);
 }

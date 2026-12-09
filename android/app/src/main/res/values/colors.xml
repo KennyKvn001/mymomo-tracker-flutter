@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- AppColors.fill: the logo tile. -->
+    <color name="ic_launcher_background">#7C3AED</color>
+    <!-- AppColors.paper: the app background, so launch has no white flash. -->
+    <color name="splash_background">#07070C</color>
+</resources>

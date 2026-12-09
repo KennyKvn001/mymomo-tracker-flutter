@@ -38,7 +38,8 @@ String timeLabel(DateTime date) => DateFormat('HH:mm').format(date);
 
 String monthLabel(DateTime month) => DateFormat('MMMM y').format(month);
 
-String shortMonthLabel(DateTime month) => DateFormat('MMM').format(month);
+/// "December": the month name alone.
+String monthNameLabel(DateTime month) => DateFormat('MMMM').format(month);
 
 String timeAgo(DateTime date, {DateTime? now}) {
   final diff = (now ?? DateTime.now()).difference(date);
@@ -47,4 +48,11 @@ String timeAgo(DateTime date, {DateTime? now}) {
   if (diff.inHours < 24) return '${diff.inHours}h ago';
   if (diff.inDays < 7) return '${diff.inDays}d ago';
   return DateFormat('d MMM').format(date);
+}
+
+/// "Dec 1 – 7, 2026", or "Nov 30 – Dec 6, 2026" across months.
+String rangeLabel(DateTime first, DateTime last) {
+  final end =
+      DateFormat(first.month == last.month ? 'd, y' : 'MMM d, y').format(last);
+  return '${DateFormat('MMM d').format(first)} – $end';
 }
